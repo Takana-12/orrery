@@ -93,6 +93,14 @@ const voice = (field) => run(`import('/js/logic/store.js').then((m) => m.store.v
 const key = (type, keyCode) => win.webContents.sendInputEvent({ type, keyCode });
 const shot = async (name) => writeFileSync(join(out, `${name}.png`), (await win.webContents.capturePage()).toPNG());
 const label = (sel) => `[...document.querySelectorAll('.voice-task')].map((t) => t.querySelector('${sel}')?.textContent ?? null)`;
+/** A real mouse click at the middle of what `sel` finds. */
+const click = async (sel) => {
+  const [x, y] = await run(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]; })()`);
+  win.webContents.sendInputEvent({ type: 'mouseMove', x, y });
+  win.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+  win.webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+  await sleep(100);
+};
 const opacity = (sel) => run(`getComputedStyle(document.querySelector('${sel}')).opacity`);
 
 async function verify() {
@@ -139,7 +147,8 @@ async function verify() {
       key('keyDown', 'Space');
       await until(async () => (await voice('phase')) === 'listening' && (await voice('live')), 'the microphone');
       assert.equal(await run('document.body.dataset.voice'), 'home');
-      assert.equal(await run('document.querySelector(".app").inert'), true, 'the screens under the layer take no input');
+      assert.equal(await run('document.querySelector(".main").inert'), true, 'the screen under the layer takes no input');
+      assert.equal(await run('document.querySelector(".rail").inert'), false, 'the rail beside it stays in use');
       await sleep(2200);
       assert.equal(await opacity('.main'), '1', 'the home screen stays: its sphere is the one that listens');
       assert.equal(await opacity('.home .s-foot'), '0', 'the new-work box has receded');
@@ -178,7 +187,7 @@ async function verify() {
     assert.ok(heard.length === 2 && heard.every((n) => n > 8000), `the recording reached the recogniser as samples: ${heard}`);
     const { input, choice } = planned[0];
     assert.equal(input.transcript, SAID);
-    assert.deepEqual(choice, { provider: 'claude', model: 'haiku', effort: '' }, 'the planner is the AI chosen in settings');
+    assert.deepEqual(choice, { provider: 'claude', model: 'haiku', effort: 'low' }, 'the planner is the AI chosen in settings');
     assert.deepEqual(input.agents.map((a) => a.provider), ['claude', 'codex']);
     const first = started.find((s) => s.projectId === p1); // the two are sent side by side: either may arrive first
     const second = started.find((s) => s.projectId === p2);
@@ -213,6 +222,17 @@ async function verify() {
     assert.deepEqual(await run(label('.chip[aria-label^="ワークスペース"]')), [null], 'a reply has no workspace or AI to choose');
     assert.equal(await run('document.querySelector(".voice-bar .primary").title'), '送る (Enter)');
     await shot('reply-1-review');
+    // The rail stays in use beside the layer: a real click there goes where it always goes, the layer stays as it was,
+    // and the keyboard comes back to the layer (Enter still sends).
+    assert.equal(await run('document.querySelector(".main").inert'), true, 'the screen under the layer takes no input');
+    await click('.rail button[aria-label=スケジュール]');
+    await until(async () => (await run('location.hash')) === '#/schedules', 'a click on the rail to go through');
+    assert.equal(await voice('phase'), 'review', 'the layer stays open with its plan');
+    assert.equal(await run('document.body.dataset.voice'), 'on');
+    await until(() => run('document.activeElement?.id === "voice"'), 'the keyboard back with the layer');
+    await click(`.rail .strip[title$="READMEの更新"]`);
+    await until(async () => (await run('location.hash')) === `#/s/${work.id}`, 'back to the work from the rail');
+    await until(() => run('document.activeElement?.id === "voice"'), 'the keyboard back with the layer');
     key('keyDown', 'Enter');
     key('keyUp', 'Enter');
     await until(() => replies.length === 1, 'the reply to be sent');

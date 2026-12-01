@@ -154,7 +154,9 @@ export const ROUTES: Route[] = [
   { method: 'POST', path: /^\/api\/voice\/transcribe$/, rawLimit: MAX_VOICE_BYTES, handle: ({ app, body }) => app.transcribeVoice(body) },
   post('/api/voice/plan', ({ app, body }) => app.planVoice(body ?? {})),
   post('/api/voice/tidy', ({ app, body }) => app.tidyVoice(body ?? {})),
-  post('/api/voice/prepare', ({ app }) => (app.prepareVoice(), OK)),
+  post('/api/voice/prepare', ({ app, body }) => (app.prepareVoice(body ?? {}), OK)),
+  // The recording as it is made, a piece at a time (`end=1` with the last): read while the human is still speaking.
+  { method: 'POST', path: /^\/api\/voice\/hear$/, rawLimit: MAX_VOICE_BYTES, handle: ({ app, query, body }) => app.hearVoice(query.get('id'), body, query.get('end') === '1') },
   // ---- side chats ----
   post('/api/chats', ({ app, body }) => ({ chatId: app.startChat(body ?? {}) })),
   post(`/api/chats/${ID}/message`, ({ app, params, body }) => (app.sendChat(params[0]!, String(body.text ?? '')), OK)),

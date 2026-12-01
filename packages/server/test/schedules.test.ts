@@ -1,11 +1,13 @@
 // Schedules: when they run, what a run starts with, where its result goes, and that their secrets stay secret.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ControlCore, nextRunAt, settleRule } from '#core';
-import type { StartSessionRequest } from '#core';
+import type { SideChatModel, StartSessionRequest } from '#core';
+import type { SummaryInput } from '../../provider-shared/src/schedule-summary.ts';
+import type { RunScript, ScriptResult } from '../src/infrastructure/script-runner.ts';
 import { SqliteStore } from '../src/infrastructure/sqlite-store.ts';
 import { checkHookUrl, hookBodies, hookKind, splitForLimit } from '../src/infrastructure/webhook.ts';
 import type { HookMessage } from '../src/infrastructure/webhook.ts';
@@ -94,10 +96,27 @@ function setup(opts: { now?: number } = {}) {
     if (refuse) throw new Error('送信先が 404 を返しました');
     posted.push({ url, m });
   };
-  const schedules = new Schedules(rt, { sessions, secrets, journal: journal as never, post, now: () => now });
+  // Scripts: what the next run of a script prints (or how it fails), and every run asked for, with its file's contents.
+  const ran: { file: string; source: string; cwd: string; env: Record<string, string> }[] = [];
+  let result: ScriptResult = { ok: true, exitCode: 0, stdout: '', stderr: '', timedOut: false };
+  let hold: Promise<void> | null = null;
+  const runScript: RunScript = async (file, cwd, env) => {
+    ran.push({ file, source: readFileSync(file, 'utf8'), cwd, env });
+    if (hold) await hold;
+    return result;
+  };
+  const summaries: { input: SummaryInput; choice: SideChatModel }[] = [];
+  let summary: string | null = 'まとめた文';
+  const summarize = async (input: SummaryInput, choice: SideChatModel) => (summaries.push({ input, choice }), summary);
+  const scriptDir = mkdtempSync(join(tmpdir(), 'orrery-scripts-'));
+  const deps = { sessions, secrets, journal: journal as never, post, runScript, summarize, scriptDir, now: () => now };
+  const schedules = new Schedules(rt, deps);
   const project = core.addProject('Orrery', mkdtempSync(join(tmpdir(), 'orrery-sched-')));
   return {
-    store, core, secrets, sessions, schedules, started, posted, notes, project, rt, cipher,
+    store, core, secrets, sessions, schedules, started, posted, notes, project, rt, cipher, deps, ran, summaries,
+    script: (r: Partial<ScriptResult>) => { result = { ok: true, exitCode: 0, stdout: '', stderr: '', timedOut: false, ...r }; },
+    holdScripts: () => { let release!: () => void; hold = new Promise((r) => { release = r; }); return () => { hold = null; release(); }; },
+    summarizeAs: (s: string | null) => { summary = s; },
     at: (t: number) => { now = t; },
     refuse: (on: boolean) => { refuse = on; },
     base: { prompt: '昨日のコミットをまとめて', projectId: project, provider: 'claude', model: 'sonnet', effort: 'low', rule: { kind: 'daily', time: '09:00', days: [1, 2, 3, 4, 5] } },
@@ -202,7 +221,7 @@ test('a run does not start while the previous one is still working; a one-off tu
 test('when the reply ends its result goes to the webhook; a failure goes too, and a refused send is recorded on the work', async () => {
   const w = setup();
   const id = w.schedules.save({ ...w.base, name: '朝のまとめ', hook: 'https://discord.com/api/webhooks/1/t', tidy: false });
-  const sid = await w.schedules.runNow(id);
+  const sid = (await w.schedules.runNow(id))!;
   w.core.sessionUpdate(sid, { lifecycle: 'running' });
   w.schedules.onChange();
   assert.equal(w.posted.length, 0, 'not while it works');
@@ -215,7 +234,7 @@ test('when the reply ends its result goes to the webhook; a failure goes too, an
   assert.equal(w.schedules.view()[0]!.runs[0]!.delivery.phase, 'sent');
 
   w.refuse(true);
-  const sid2 = await w.schedules.runNow(id);
+  const sid2 = (await w.schedules.runNow(id))!;
   w.core.sessionUpdate(sid2, { lifecycle: 'error', error: 'ログインが切れています' });
   w.schedules.onChange();
   await settle();
@@ -240,7 +259,7 @@ test('a test message goes to the address being typed, or to the saved one', asyn
 test('"済んだら片付ける" puts a run away only once its reply was read, its result sent, and nothing is left for the human', async () => {
   const w = setup();
   const id = w.schedules.save({ ...w.base, hook: 'https://discord.com/api/webhooks/1/t' });
-  const sid = await w.schedules.runNow(id);
+  const sid = (await w.schedules.runNow(id))!;
   w.core.sessionUpdate(sid, { lifecycle: 'turn_finished', lastTurnOutcome: 'completed', lastText: 'done' });
   w.schedules.onChange();
   await settle();
@@ -261,9 +280,212 @@ test('"済んだら片付ける" puts a run away only once its reply was read, i
 test('a schedule outlives a restart, with its webhook and variables', async () => {
   const w = setup();
   const id = w.schedules.save({ ...w.base, hook: 'https://discord.com/api/webhooks/1/t', env: { A_B: 'value-1' } });
-  const again = new Schedules(w.rt, { sessions: w.sessions, secrets: new Secrets(w.rt, w.cipher), journal: { write: () => {} } as never, post: async () => {}, now: () => local(2026, 11, 30, 8, 0) });
+  const again = new Schedules(w.rt, { ...w.deps, secrets: new Secrets(w.rt, w.cipher), journal: { write: () => {} } as never, post: async () => {}, now: () => local(2026, 11, 30, 8, 0) });
   const v = again.view()[0]!;
   assert.equal(v.id, id);
   assert.deepEqual(v.env, [{ name: 'A_B', length: 7 }]);
   assert.equal(v.hook!.kind, 'discord');
+});
+
+// ---- script schedules ----
+
+const digest = 'console.log("3 commits");\n';
+
+test('a script schedule needs its script, not an instruction; it is not turned on while it lacks what it needs', () => {
+  const w = setup();
+  assert.throws(() => w.schedules.save({ ...w.base, kind: 'script', prompt: '' }), (e: { status?: number }) => e.status === 400, 'no script');
+  assert.throws(() => w.schedules.save({ ...w.base, kind: 'shell', script: digest }), (e: { status?: number }) => e.status === 400, 'no such kind');
+  const needs = { env: [{ name: 'GITHUB_TOKEN', note: 'API を読むため' }, { name: 'GITHUB_TOKEN' }, { name: '1BAD' }], webhook: true };
+  assert.throws(() => w.schedules.save({ ...w.base, id: 'digest-1', kind: 'script', prompt: '', script: digest, needs }), (e: { status?: number; message: string }) => e.status === 400 && /GITHUB_TOKEN、Webhook/.test(e.message));
+  assert.deepEqual(w.schedules.view(), [], 'refused as a whole');
+  w.schedules.save({ ...w.base, id: 'digest-1', kind: 'script', prompt: '', script: digest, needs, enabled: false });
+  let v = w.schedules.view()[0]!;
+  assert.equal(v.kind, 'script');
+  assert.deepEqual(v.needs.env, [{ name: 'GITHUB_TOKEN', note: 'API を読むため' }], 'names checked and kept once');
+  assert.deepEqual([v.missingEnv, v.hookMissing], [['GITHUB_TOKEN'], true]);
+  // A workspace variable of the same name counts; the webhook comes with the same save that turns it on.
+  w.secrets.set(w.project, 'GITHUB_TOKEN', 'ghp_x');
+  w.schedules.save({ id: 'digest-1', enabled: true, hook: 'https://discord.com/api/webhooks/1/t' });
+  v = w.schedules.view()[0]!;
+  assert.deepEqual([v.enabled, v.missingEnv, v.hookMissing], [true, [], false]);
+  // An agent schedule still needs its instruction.
+  assert.throws(() => w.schedules.save({ ...w.base, prompt: '' }), (e: { status?: number }) => e.status === 400);
+});
+
+test('a script runs in its workspace with its variables, and its output is written up as asked and sent', async () => {
+  const w = setup();
+  w.secrets.set(w.project, 'SHARED', 'from-project');
+  const id = w.schedules.save({ ...w.base, kind: 'script', name: 'コミット日報', prompt: '3行で', model: '', effort: '', script: digest, hook: 'https://discord.com/api/webhooks/1/t', env: { GITHUB_TOKEN: 'ghp_secret123' } });
+  w.script({ stdout: 'abc123 Fix the build (token ghp_secret123)\n' });
+  w.at(local(2026, 11, 30, 9, 0));
+  w.schedules.tick();
+  await settle();
+  assert.equal(w.started.length, 0, 'no agent work is started for a script');
+  assert.equal(w.ran.length, 1);
+  const r = w.ran[0]!;
+  assert.equal(r.source, digest, 'the schedule\'s own script is what runs');
+  assert.equal(r.cwd, w.core.state.projects.get(w.project)!.rootPath);
+  assert.equal(r.env.SHARED, 'from-project');
+  assert.equal(r.env.GITHUB_TOKEN, 'ghp_secret123');
+  assert.equal(r.env.ORRERY_SCHEDULE_NAME, 'コミット日報');
+  assert.equal(r.env.ORRERY_LAST_RUN_AT, '', 'the first run has no last run');
+  assert.equal(r.env.ORRERY_RUN_AT, new Date(local(2026, 11, 30, 9, 0)).toISOString());
+  const [s] = w.summaries;
+  assert.equal(s!.input.instruction, '3行で');
+  assert.ok(!s!.input.output.includes('ghp_secret123'), 'secrets are taken out before the output goes to a model');
+  assert.equal(s!.input.limit, 9000, 'Discord: what five messages hold');
+  assert.deepEqual(s!.choice, { provider: 'claude', model: 'sonnet', effort: '' }, 'a mid-sized model when none is chosen');
+  assert.deepEqual(w.posted.map((p) => [p.m.title, p.m.text, p.m.ok]), [['コミット日報', 'まとめた文', true]]);
+  let run = w.schedules.view()[0]!.runs[0]!;
+  assert.deepEqual([run.outcome, run.phase, run.output, run.delivery.phase, run.sessionId], ['done', null, 'まとめた文', 'sent', null]);
+
+  // The next run is told when the last good one was, so it can report only what is new.
+  w.at(local(2026, 12, 1, 9, 0));
+  await w.schedules.runNow(id);
+  await settle();
+  assert.equal(w.ran[1]!.env.ORRERY_LAST_RUN_AT, new Date(local(2026, 11, 30, 9, 0)).toISOString());
+
+  // No instruction: the output goes as printed. No model to write it up: as printed, and said so.
+  w.schedules.save({ id, prompt: '' });
+  await w.schedules.runNow(id);
+  await settle();
+  assert.match(w.posted.at(-1)!.m.text, /^abc123 Fix the build \(token \[env:GITHUB_TOKEN\]\)$/);
+  w.schedules.save({ id, prompt: '短く' });
+  w.summarizeAs(null);
+  await w.schedules.runNow(id);
+  await settle();
+  run = w.schedules.view()[0]!.runs[0]!;
+  assert.match(w.posted.at(-1)!.m.text, /AI でまとめられなかったため/);
+  assert.equal(run.outcome, 'done');
+});
+
+test('a script that prints nothing sends nothing; one that fails sends why; one still running is not started again', async () => {
+  const w = setup();
+  const id = w.schedules.save({ ...w.base, kind: 'script', prompt: '3行で', script: digest, hook: 'https://discord.com/api/webhooks/1/t', env: { TOKEN_A: 'very-secret-1' }, rule: { kind: 'interval', minutes: 5 } });
+  w.script({ stdout: '  \n' });
+  await w.schedules.runNow(id);
+  await settle();
+  let run = w.schedules.view()[0]!.runs[0]!;
+  assert.deepEqual([run.outcome, run.output, run.delivery.phase], ['done', '', 'none']);
+  assert.equal(w.posted.length, 0);
+  assert.equal(w.summaries.length, 0, 'nothing is written up');
+
+  w.script({ ok: false, exitCode: 1, stderr: 'TOKEN_A=very-secret-1 was refused (401)' });
+  await w.schedules.runNow(id);
+  await settle();
+  run = w.schedules.view()[0]!.runs[0]!;
+  assert.equal(run.outcome, 'failed');
+  assert.equal(run.error, 'TOKEN_A=[env:TOKEN_A] was refused (401)');
+  assert.deepEqual([w.posted[0]!.m.ok, w.posted[0]!.m.text], [false, 'TOKEN_A=[env:TOKEN_A] was refused (401)']);
+
+  const release = w.holdScripts();
+  w.script({ stdout: 'x' });
+  await w.schedules.runNow(id);
+  await settle();
+  assert.equal(w.schedules.view()[0]!.busy, true);
+  assert.equal(w.schedules.view()[0]!.runs[0]!.phase, 'running');
+  await assert.rejects(w.schedules.runNow(id), (e: { status?: number }) => e.status === 409, 'run now says it is still running');
+  w.at(local(2026, 11, 30, 8, 5));
+  w.schedules.tick();
+  await settle();
+  assert.equal(w.schedules.view()[0]!.runs[0]!.outcome, 'skipped', 'its time came while it ran');
+  release();
+  await settle();
+  assert.equal(w.schedules.view()[0]!.busy, false);
+  assert.equal(w.ran.length, 3);
+});
+
+test('a script cut off by a restart is recorded as not finished', async () => {
+  const w = setup();
+  const id = w.schedules.save({ ...w.base, kind: 'script', prompt: '', script: digest });
+  w.holdScripts();
+  await w.schedules.runNow(id);
+  const again = new Schedules(w.rt, w.deps);
+  const run = again.view()[0]!.runs[0]!;
+  assert.deepEqual([run.outcome, run.phase, again.view()[0]!.busy], ['failed', null, false]);
+  assert.match(run.error!, /アプリが止まった/);
+});
+
+// ---- schedules handed over by an agent ----
+
+function handOver(w: ReturnType<typeof setup>, reply: string, files: Record<string, string> = {}) {
+  const cwd = w.core.state.projects.get(w.project)!.rootPath;
+  for (const [rel, text] of Object.entries(files)) {
+    mkdirSync(join(cwd, rel, '..'), { recursive: true });
+    writeFileSync(join(cwd, rel), text);
+  }
+  const s = w.core.createSession({ projectId: w.project, provider: 'claude', title: '日報を作る' });
+  w.core.sessionUpdate(s.id, { lifecycle: 'turn_finished', lastTurnOutcome: 'completed', lastText: reply });
+  w.schedules.onChange();
+  return { s: w.core.state.sessions.get(s.id)!, cwd };
+}
+
+const FENCE = '```';
+const block = (o: Record<string, unknown>) => `作りました。\n\n${FENCE}orrery-schedule\n${JSON.stringify(o)}\n${FENCE}\n`;
+const proposal = { name: 'コミット日報', script: '.orrery/schedules/commit-digest.mjs', rule: { kind: 'daily', time: '09:00', days: [1, 2, 3, 4, 5] }, summary: '箇条書きで', env: [{ name: 'GITHUB_TOKEN', note: 'private リポジトリを読む' }], webhook: true };
+
+test('a schedule an agent hands over is added turned off, with its script taken in and what it needs listed', () => {
+  const w = setup();
+  const { s, cwd } = handOver(w, block(proposal), { '.orrery/schedules/commit-digest.mjs': digest });
+  const [v] = w.schedules.view();
+  assert.ok(v, 'added');
+  assert.deepEqual([v!.kind, v!.name, v!.prompt, v!.script, v!.enabled, v!.projectId, v!.provider], ['script', 'コミット日報', '箇条書きで', digest, false, w.project, 'claude']);
+  assert.deepEqual(v!.source, { sessionId: s.id, turn: s.lifecycleSince });
+  assert.deepEqual([v!.missingEnv, v!.hookMissing], [['GITHUB_TOKEN'], true]);
+  assert.ok(!existsSync(join(cwd, '.orrery')), 'the file (and the folders it emptied) are gone from the workspace');
+  assert.ok(w.notes.some((n) => n.sessionId === s.id && /オフの状態で追加しました.*GITHUB_TOKEN、Webhook/.test(n.text)), 'the work\'s record says so');
+  // The same reply is not taken in twice.
+  w.schedules.onChange();
+  assert.equal(w.schedules.view().length, 1);
+});
+
+test('a later reply of the same work updates its schedule and keeps what the human set', async () => {
+  const w = setup();
+  const { s } = handOver(w, block(proposal), { '.orrery/schedules/commit-digest.mjs': digest });
+  const id = w.schedules.view()[0]!.id;
+  w.schedules.save({ id, enabled: true, hook: 'https://discord.com/api/webhooks/1/t', env: { GITHUB_TOKEN: 'ghp_1' }, model: 'haiku' });
+  const cwd = w.core.state.projects.get(w.project)!.rootPath;
+  mkdirSync(join(cwd, '.orrery/schedules'), { recursive: true });
+  writeFileSync(join(cwd, '.orrery/schedules/commit-digest.mjs'), 'console.log("v2");\n');
+  await settle(); // a later turn ends at a later moment
+  w.core.sessionUpdate(s.id, { lifecycle: 'running' });
+  w.core.sessionUpdate(s.id, { lifecycle: 'turn_finished', lastTurnOutcome: 'completed', lastText: block({ ...proposal, rule: { kind: 'daily', time: '08:00', days: [1, 2, 3, 4, 5] } }) });
+  w.schedules.onChange();
+  const all = w.schedules.view();
+  assert.equal(all.length, 1, 'the same schedule');
+  assert.deepEqual([all[0]!.script, (all[0]!.rule as { time: string }).time, all[0]!.enabled, all[0]!.model, all[0]!.hook?.kind], ['console.log("v2");\n', '08:00', true, 'haiku', 'discord']);
+  // Asking for one more variable turns it off until that is set.
+  mkdirSync(join(cwd, '.orrery/schedules'), { recursive: true });
+  writeFileSync(join(cwd, '.orrery/schedules/commit-digest.mjs'), 'console.log("v3");\n');
+  await settle();
+  w.core.sessionUpdate(s.id, { lifecycle: 'running' });
+  w.core.sessionUpdate(s.id, { lifecycle: 'turn_finished', lastTurnOutcome: 'completed', lastText: block({ ...proposal, env: [...proposal.env, { name: 'REPO', note: '' }] }) });
+  w.schedules.onChange();
+  assert.equal(w.schedules.view()[0]!.enabled, false);
+  assert.ok(w.notes.some((n) => /必要な設定が足りなくなったため、オフにしました/.test(n.text)));
+});
+
+test('a block that cannot be taken in is said so on the work, and adds nothing', () => {
+  const w = setup();
+  const { s } = handOver(w, [
+    `${FENCE}orrery-schedule\n{not json}\n${FENCE}`,
+    block({ ...proposal, script: '../outside.mjs' }).replace('作りました。', ''),
+    block({ ...proposal, script: '.orrery/schedules/missing.mjs' }).replace('作りました。', ''),
+  ].join('\n'));
+  assert.deepEqual(w.schedules.view(), []);
+  const note = w.notes.find((n) => n.sessionId === s.id)!.text;
+  assert.match(note, /1つ目.*JSON として読めません/);
+  assert.match(note, /2つ目.*作業フォルダの中に置いてください/);
+  assert.match(note, /3つ目.*見つかりません/);
+});
+
+test('a request for something regular is sent with how to make a schedule; other work is not', async () => {
+  const w = setup();
+  await w.sessions.start({ projectId: w.project, provider: 'claude', prompt: '毎朝9時に、このリポジトリのコミットをまとめて Discord に送って' });
+  await w.sessions.start({ projectId: w.project, provider: 'claude', prompt: 'README の誤字を直して' });
+  await settle();
+  assert.equal(w.started.length, 2);
+  assert.ok(w.started[0]!.prompt.includes(`${FENCE}orrery-schedule`), 'the brief went with the first');
+  assert.equal(w.started[0]!.shownPrompt, '毎朝9時に、このリポジトリのコミットをまとめて Discord に送って', 'the human sees only their own words');
+  assert.ok(!w.started[1]!.prompt.includes('orrery-schedule'));
 });

@@ -4,6 +4,7 @@ import type { HumanCheck, ProviderId, SideChatModel } from '#core';
 import type { PreferenceReader } from '../../../provider-shared/src/preferences.ts';
 import type { ReplyQuestion } from '../../../provider-shared/src/reply-questions.ts';
 import type { VoicePlanInput, VoicePlanner, VoiceTask, VoiceTidyInput } from '../../../provider-shared/src/voice-plan.ts';
+import type { ScheduleSummarizer, SummaryInput } from '../../../provider-shared/src/schedule-summary.ts';
 import type { Runtime } from './runtime.ts';
 
 /** One thing the human looks at, once the change is in: what must be true (with the exact words), and where. */
@@ -105,7 +106,7 @@ export interface TuneInput {
 
 export type PreferenceModel = Pick<PreferenceReader, 'extractPreferences' | 'tunePreferences'>;
 /** What either provider can be asked as a helper with the human's chosen model: preferences, and voice requests. */
-export type HelperModel = PreferenceModel & { planVoice?: VoicePlanner['plan']; tidyVoice?: VoicePlanner['tidy'] };
+export type HelperModel = PreferenceModel & { planVoice?: VoicePlanner['plan']; tidyVoice?: VoicePlanner['tidy']; warmVoice?: VoicePlanner['warm']; summarizeOutput?: ScheduleSummarizer['summarize'] };
 
 /** Port: small helper jobs. Preferences can use either provider and the human's chosen model. */
 export interface AssistantModel {
@@ -152,9 +153,22 @@ export class Assistant {
     return this.preferenceModels[choice.provider]?.planVoice?.(input, choice) ?? Promise.resolve(null);
   }
 
+  /** The human has begun to speak: have the helper that will read their words started and waiting, where the provider can. */
+  warmVoice(kind: 'plan' | 'tidy', choice: SideChatModel): void {
+    this.preferenceModels[choice.provider]?.warmVoice?.(kind, choice);
+  }
+
   /** A spoken reply with English put back into English. Null when it could not be done (what was heard is used). */
   tidyVoice(input: VoiceTidyInput, choice: SideChatModel): Promise<string | null> {
     return this.preferenceModels[choice.provider]?.tidyVoice?.(input, choice) ?? Promise.resolve(null);
+  }
+
+  /**
+   * A script schedule's output written up as its instruction says. Not queued behind the small jobs: it is the run's
+   * own result and may take a while. Null when it could not be done (the output is then sent as it is).
+   */
+  summarizeOutput(input: SummaryInput, choice: SideChatModel): Promise<string | null> {
+    return this.preferenceModels[choice.provider]?.summarizeOutput?.(input, choice) ?? Promise.resolve(null);
   }
 
   /** Run `job` after the ones already waiting, then hand its result to `then`. Problems are swallowed: these jobs must never get in the way of the work itself. */

@@ -1,11 +1,12 @@
-// Schedules: work that starts by itself at set times. One row per schedule — what it does, when, where, its last run —
+// Schedules: things that happen by themselves at set times — AI work, or a script whose output (written up by an AI
+// if asked) goes to a webhook. One row per schedule — what it does, when, where, its last run —
 // with "run now" and its on/off switch at the right. Pressing a row opens its form right under it; ＋ under the list
 // opens a new one. The form saves with the button at its right end (or Ctrl+Enter / Ctrl+S) and closes at once: the row
 // shows what was saved from the click (logic/schedules.js), and opens again with the reason if the server refuses.
 import { removeSchedule, runSchedule, saveSchedule, setScheduleEnabled, testScheduleHook } from '../../logic/actions.js';
 import { defaultChoice, usableAgents, usableChoice } from '../../logic/ai.js';
 import { stamp } from '../../logic/format.js';
-import { DAY, HOOK_WORD, draftEnv, draftOf, draftProblem, newScheduleId, nextText, ruleText, runLook, schedulesOf } from '../../logic/schedules.js';
+import { DAY, HOOK_WORD, SCRIPT_TEMPLATE, draftEnv, draftOf, draftProblem, missingOf, missingText, newScheduleId, nextText, ruleText, runLook, schedulesOf } from '../../logic/schedules.js';
 import { SCHEDULE_INTERVAL_MAX, SCHEDULE_INTERVAL_MIN } from '../../logic/schedule-rule.js';
 import { store } from '../../logic/store.js';
 import { aiPicker } from '../ai-picker.js';
@@ -72,11 +73,38 @@ function form(id) {
   // ---- what, where, who ----
   const name = el('input', { type: 'text', value: d.name, placeholder: '名前', maxlength: '80', 'aria-label': 'スケジュールの名前', spellcheck: 'false' });
   name.addEventListener('input', () => { d.name = name.value; });
-  const prompt = el('textarea', { rows: '3', placeholder: '何を作りますか?', 'aria-label': '指示文' });
+  const prompt = el('textarea', { rows: '3' });
   prompt.value = d.prompt;
   prompt.addEventListener('input', () => { d.prompt = prompt.value; });
   const workspace = picker({ ic: 'folder', label: 'ワークスペース', value: d.projectId, options: store.state.projects.filter((p) => !p.pending).map((p) => ({ value: p.id, label: p.name, sub: p.rootPath })), onChange: (v) => { d.projectId = v; } });
   const ai = aiPicker({ value: { provider: d.provider, model: d.model, effort: d.effort }, label: '実行するAI', onChange: (c) => Object.assign(d, c) });
+  // A script: its JavaScript, run by this app's Node in the workspace's folder. Tab indents instead of leaving the box.
+  const script = el('textarea', { class: 'sf-script', rows: '12', spellcheck: 'false', 'aria-label': 'スクリプト（JavaScript）', wrap: 'off' });
+  script.value = d.script;
+  script.addEventListener('input', () => { d.script = script.value; });
+  script.addEventListener('keydown', (e) => {
+    if (e.key !== 'Tab' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+    e.preventDefault();
+    script.setRangeText('  ', script.selectionStart, script.selectionEnd, 'end');
+    d.script = script.value;
+  });
+  const scriptLine = line('スクリプト', script, el('small', { class: 'sf-hint' }, 'JavaScript（Node.js）。標準出力に書いたものが結果で、何も書かなければその回は送りません。'));
+  const tidyLine = el('div');
+  const paintKind = () => {
+    const isScript = d.kind === 'script';
+    prompt.placeholder = isScript ? '結果のまとめ方（例: 箇条書きで3行に）。空なら出力をそのまま送ります' : '何を作りますか?';
+    prompt.setAttribute('aria-label', isScript ? '結果のまとめ方' : '指示文');
+    prompt.rows = isScript ? 2 : 3;
+    ai.node.title = isScript ? 'スクリプトの出力をまとめる AI（まとめ方が空なら使いません）' : 'この作業をする AI';
+    scriptLine.hidden = !isScript;
+    tidyLine.hidden = isScript;
+  };
+  const kindSwitch = segmented('種類', [{ value: 'agent', label: 'AI の作業' }, { value: 'script', label: 'スクリプト' }], d.kind, (k) => {
+    d.kind = k;
+    if (k === 'script' && !d.script.trim()) script.value = d.script = SCRIPT_TEMPLATE;
+    paintKind();
+    paintNeeds();
+  });
 
   // ---- when ----
   const next = el('small', { class: 'sf-next' });
@@ -144,6 +172,7 @@ function form(id) {
     const sc = saved();
     const keep = !!sc?.hook && d.hook === undefined;
     test.disabled = !keep && !(typeof d.hook === 'string' && d.hook);
+    paintNeeds();
     // A saved address is never shown again (it holds a token): its service and host, with × to take it off.
     if (keep) {
       put(hookBox, el('span', { class: 'sf-saved', title: `${HOOK_WORD[sc.hook.kind]}（${sc.hook.host}）に送ります` }, icon('send', 's'), HOOK_WORD[sc.hook.kind], el('small', {}, sc.hook.host)),
@@ -155,7 +184,22 @@ function form(id) {
       put(hookBox, hookInput, test, tested);
     }
   };
-  hookInput.addEventListener('input', () => { test.disabled = !hookInput.value.trim(); });
+  hookInput.addEventListener('input', () => { test.disabled = !hookInput.value.trim(); paintNeeds(); });
+
+  // ---- what it still needs (named by the agent that made it): set here, or let go of with × ----
+  const needsBox = el('div', { class: 'sf-needs' });
+  function paintNeeds() {
+    const lack = missingOf(saved(), d);
+    const note = (n) => d.needs.env.find((x) => x.name === n)?.note ?? '';
+    put(needsBox, lack.env.map((n) => el('div', { class: 'sf-need' }, icon('key', 's'),
+      el('button', { type: 'button', class: 'quiet', title: 'この変数の値を入れる', onclick: () => { envName.value = n; envValue.focus(); } }, el('code', {}, n)),
+      el('small', {}, note(n) || '値が未設定です'),
+      el('button', { type: 'button', class: 'quiet ib', title: `${n} を必要な設定から外す`, 'aria-label': `${n} を必要な設定から外す`, onclick: () => { d.needs = { ...d.needs, env: d.needs.env.filter((x) => x.name !== n) }; paintNeeds(); } }, icon('x', 's')))),
+    lack.hook && el('div', { class: 'sf-need' }, icon('send', 's'), el('span', {}, '送り先'), el('small', {}, 'このスケジュールの結果を送る Webhook がまだありません'),
+      el('button', { type: 'button', class: 'quiet ib', title: '送り先なしで使う', 'aria-label': '送り先を必要な設定から外す', onclick: () => { d.needs = { ...d.needs, webhook: false }; paintNeeds(); } }, icon('x', 's'))));
+    needsLine.hidden = !lack.env.length && !lack.hook;
+  }
+  const needsLine = line('未設定', needsBox);
   paintHook();
 
   // ---- its own environment variables ----
@@ -163,13 +207,13 @@ function form(id) {
   const envName = el('input', { type: 'text', placeholder: '変数名', 'aria-label': '変数名', spellcheck: 'false', autocomplete: 'off' });
   const envValue = el('input', { type: 'password', placeholder: '値', 'aria-label': '値', autocomplete: 'new-password' });
   const envErr = el('div', { class: 'err', role: 'alert' });
-  const paintEnv = () => put(envList, draftEnv(saved(), d).map((v) => el('div', { class: 'sf-var' + (v.added ? ' added' : '') }, icon('key', 's dim'), el('code', {}, v.name),
+  const paintEnv = () => (paintNeeds(), put(envList, draftEnv(saved(), d).map((v) => el('div', { class: 'sf-var' + (v.added ? ' added' : '') }, icon('key', 's dim'), el('code', {}, v.name),
     el('small', {}, `${'•'.repeat(Math.min(10, v.length))}（${v.length}文字）`),
     el('button', { type: 'button', class: 'quiet ib', title: `${v.name} を外す`, 'aria-label': `${v.name} を外す`, onclick: () => {
       if (saved()?.env?.some((x) => x.name === v.name)) d.env[v.name] = null;
       else delete d.env[v.name];
       paintEnv();
-    } }, icon('x', 's')))));
+    } }, icon('x', 's'))))));
   const addEnv = () => {
     const k = envName.value.trim();
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) return void (envErr.textContent = '変数名は英数字とアンダースコアで、数字以外から始めてください');
@@ -183,12 +227,22 @@ function form(id) {
   paintEnv();
 
   const tidy = toggle('済んだら片付ける', (v) => { d.tidy = v; }, d.tidy);
+  put(tidyLine, line('済んだら片付ける', tidy));
+
+  // ---- a script's last result, and the work that made it ----
+  const sc0 = saved();
+  const lastRun = sc0?.kind === 'script' ? sc0.runs?.[0] : null;
+  const resultLine = lastRun && (lastRun.output || lastRun.error) && line('前回の結果',
+    el('div', { class: 'sf-result' }, el('small', {}, stamp(lastRun.at), ' ', runLook(lastRun).word, lastRun.error && lastRun.outcome !== 'failed' ? `（${lastRun.error}）` : ''),
+      el('pre', { class: `sf-out${lastRun.outcome === 'failed' ? ' red' : ''}` }, lastRun.outcome === 'failed' ? lastRun.error : lastRun.output)));
+  const sourceLine = sc0?.source && store.state.sessions.some((s) => s.id === sc0.source.sessionId) && line('作った作業',
+    el('button', { type: 'button', class: 'quiet', onclick: () => go(`#/s/${sc0.source.sessionId}`) }, icon('agent', 's'), store.state.sessions.find((s) => s.id === sc0.source.sessionId)?.taskTitle ?? '作業を開く'));
 
   // ---- saving ----
   const submit = () => {
-    const why = draftProblem(d);
+    if (envName.value.trim() && envValue.value) addEnv(); // a variable typed but not added yet is part of what is saved
+    const why = draftProblem(d, Date.now(), saved());
     if (why) return void (err.textContent = why);
-    if (envName.value.trim()) addEnv(); // a variable typed but not added yet is part of what is saved
     saveSchedule({ ...d, rule: d.rule.kind === 'once' ? { ...d.rule } : d.rule });
   };
   save.addEventListener('click', submit);
@@ -197,13 +251,18 @@ function form(id) {
   } }, icon('trash', 's'), '削除');
 
   const node = el('div', { class: 'sched-form', 'data-form': id },
-    name, prompt,
+    el('div', { class: 'sf-kind' }, kindSwitch), name, prompt,
     el('div', { class: 'bar' }, workspace.node, ai.node),
+    scriptLine,
     line('いつ', kind, whenBox, next),
+    needsLine,
     line('送り先', hookBox),
     line('環境変数', envList, el('div', { class: 'sf-env-new' }, envName, envValue, el('button', { type: 'button', class: 'ib', title: '追加', 'aria-label': '環境変数を追加', onclick: addEnv }, icon('plus', 's'))), envErr),
-    line('済んだら片付ける', tidy),
+    tidyLine,
+    resultLine, sourceLine,
     el('div', { class: 'sf-foot' }, del || el('span'), el('span', { class: 'sf-acts' }, err, save)));
+  paintKind();
+  paintNeeds();
   node.addEventListener('keydown', (e) => {
     if ((e.key === 'Enter' || e.key.toLowerCase() === 's') && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); e.stopPropagation(); submit(); }
     else if (e.key === 'Escape' && !document.querySelector('.menu')) { e.preventDefault(); e.stopPropagation(); closeForm(id); }
@@ -218,14 +277,20 @@ function scheduleRow(sc, formNode) {
   const last = sc.runs?.[0];
   const look = last && runLook(last, sessions.find((s) => s.id === last.sessionId));
   const open = store.scheduleOpen === sc.id;
+  const isScript = sc.kind === 'script';
+  const lack = missingText(missingOf(sc));
   const head = el('button', { type: 'button', class: 'sched-head', 'aria-expanded': String(open), title: open ? '閉じる (Esc)' : '開いて変える', onclick: () => (open ? closeForm(sc.id) : openForm(sc.id)) },
-    el('b', {}, sc.name || firstLine(sc.prompt)),
-    el('small', {}, icon('clock', 's'), el('span', {}, ruleText(sc.rule)), el('span', { class: 'ws' }, icon('folder', 's'), sc.projectName), ptag(sc.provider), sc.hook && el('span', { class: 'sf-to', title: `結果を${HOOK_WORD[sc.hook.kind]}に送ります` }, icon('send', 's'), HOOK_WORD[sc.hook.kind])));
+    el('b', {}, sc.name || firstLine(sc.prompt) || 'スクリプト'),
+    el('small', {}, icon('clock', 's'), el('span', {}, ruleText(sc.rule)), el('span', { class: 'ws' }, icon('folder', 's'), sc.projectName),
+      isScript ? el('span', { class: 'sf-to', title: sc.prompt ? '出力を AI でまとめて送ります' : '出力をそのまま送ります' }, icon('terminal', 's'), 'スクリプト') : ptag(sc.provider),
+      sc.hook && el('span', { class: 'sf-to', title: `結果を${HOOK_WORD[sc.hook.kind]}に送ります` }, icon('send', 's'), HOOK_WORD[sc.hook.kind]),
+      lack && el('span', { class: 'sf-to sf-lack', title: `オンにする前に設定するもの: ${lack}` }, icon('key', 's'), '要設定')));
   const when = el('small', { class: 'sched-when' }, sc.enabled && sc.nextAt ? `次回 ${stamp(sc.nextAt)}` : 'オフ');
-  const lastRun = look && el('button', { type: 'button', class: `quiet sched-last ${look.tone === 'red' ? 'red' : ''}`, disabled: !last.sessionId,
-    title: last.error || last.delivery?.error || (last.sessionId ? 'この実行の作業を開く' : ''), onclick: () => last.sessionId && go(`#/s/${last.sessionId}`) },
+  // A script's run has no work to open: its result shows in its form.
+  const lastRun = look && el('button', { type: 'button', class: `quiet sched-last ${look.tone === 'red' ? 'red' : ''}`, disabled: !last.sessionId && !isScript,
+    title: last.error || last.delivery?.error || (last.sessionId ? 'この実行の作業を開く' : isScript ? '結果を見る' : ''), onclick: () => (last.sessionId ? go(`#/s/${last.sessionId}`) : isScript && openForm(sc.id)) },
     icon(look.icon, `s${look.tone === 'spin' ? ' spin' : look.tone === 'red' ? ' red' : ''}`), el('span', {}, look.word), el('small', {}, stamp(last.at)));
-  const run = el('button', { type: 'button', class: 'ib', title: '今すぐ実行', 'aria-label': `${sc.name || firstLine(sc.prompt)} を今すぐ実行`, disabled: sc.busy, onclick: () => runSchedule(sc.id) }, icon('play', 's'));
+  const run = el('button', { type: 'button', class: 'ib', title: lack ? `今すぐ実行（未設定: ${lack}）` : '今すぐ実行', 'aria-label': `${sc.name || firstLine(sc.prompt)} を今すぐ実行`, disabled: sc.busy, onclick: () => runSchedule(sc.id) }, icon('play', 's'));
   const sw = toggle(`${sc.name || firstLine(sc.prompt)} をオンにする`, (v) => setScheduleEnabled(sc.id, v), sc.enabled);
   return el('div', { class: `sched${sc.enabled ? '' : ' off'}${open ? ' open' : ''}` },
     el('div', { class: 'sched-row' }, head, el('div', { class: 'ctl' }, lastRun, when, run, sw)),
@@ -237,6 +302,7 @@ export function schedulesView() {
   const fresh = el('div', {});
   const none = el('p', { class: 'note' }, 'まだありません');
   const noProject = el('p', { class: 'note' }, 'ワークスペースを追加すると作れます');
+  const howTo = el('p', { class: 'note sched-howto' }, icon('bulb', 's'), '新しい作業で「毎朝9時に、このリポジトリのコミットをまとめて Discord に送るスケジュールを作って」のように頼むと、AI がスクリプトを作り、ここにオフの状態で追加します。Webhook と必要な環境変数を入れてオンにすれば、決まった時刻に動きます。');
   const add = el('button', { type: 'button', class: 'ib', title: 'スケジュールを追加', 'aria-label': 'スケジュールを追加' }, icon('plus', 's'));
   add.addEventListener('click', () => {
     const id = store.scheduleOpen && !schedulesOf(store.state).some((x) => x.id === store.scheduleOpen) ? store.scheduleOpen : newScheduleId();
@@ -249,7 +315,7 @@ export function schedulesView() {
 
   $('main').replaceChildren(el('div', { class: 'pad schedules' },
     el('h1', {}, icon('clock', 'l'), 'スケジュール', el('button', { class: 'quiet narrow-only', onclick: () => go('#/') }, icon('back', 's'), '戻る')),
-    list, none, fresh, noProject, el('div', { class: 'stepper end' }, add)));
+    list, none, fresh, noProject, el('div', { class: 'stepper end' }, add), howTo));
 
   return {
     key: 'schedules',
@@ -269,6 +335,7 @@ export function schedulesView() {
       const hasProject = store.state.projects.some((p) => !p.pending);
       none.hidden = all.length > 0 || !!isNew || !hasProject;
       noProject.hidden = hasProject;
+      howTo.hidden = !hasProject;
       add.disabled = !hasProject || !!isNew;
     },
   };

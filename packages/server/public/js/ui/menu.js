@@ -2,19 +2,32 @@
 import { el, put } from './dom.js';
 import { icon } from './icons.js';
 
+const menus = new WeakMap();
+
 /**
  * fill({ close, repaint, menu }) returns the menu's children. repaint(selector) rebuilds it and focuses the match.
- * `cls`: extra classes for the menu itself.
+ * `cls`: extra classes for the menu itself. With `align-end` among them, the menu lines up with the control's right edge.
  */
 export function openMenu(anchor, fill, label, cls = '') {
+  // Light-dismiss may run before the chip's click and its toggle event after it. Do not reopen that same menu.
+  const shown = menus.get(anchor);
+  if (shown?.isConnected) {
+    if (shown.matches(':popover-open')) shown.hidePopover();
+    return;
+  }
   if (performance.now() - (anchor._closedAt ?? 0) < 200) return; // the click that just dismissed it
   const m = el('div', { class: `menu ${cls}`.trim(), popover: 'auto', role: 'menu', 'aria-label': label });
+  menus.set(anchor, m);
   const close = () => { if (m.isConnected) m.hidePopover(); };
   const repaint = (focus) => { put(m, fill({ close, repaint, menu: m })); if (focus) m.querySelector(focus)?.focus(); };
   m.addEventListener('toggle', (e) => {
     if (e.newState !== 'closed') return;
     const hadFocus = m.contains(document.activeElement);
-    m.remove();
+    // A menu that animates its closing stays in the page until that has played out.
+    getComputedStyle(m).opacity;
+    const going = m.getAnimations();
+    if (going.length) Promise.allSettled(going.map((x) => x.finished)).then(() => { if (!m.matches(':popover-open')) m.remove(); });
+    else m.remove();
     anchor._closedAt = performance.now();
     anchor.setAttribute('aria-expanded', 'false');
     if (hadFocus || document.activeElement === document.body) anchor.focus();
@@ -22,7 +35,7 @@ export function openMenu(anchor, fill, label, cls = '') {
   m.addEventListener('keydown', (e) => {
     e.stopPropagation(); // the page's own shortcuts (n, i, Tab, Escape) must not fire from inside a menu
     const a = document.activeElement;
-    const stops = [...m.querySelectorAll('.menu-item:not(:disabled), .fx-bar[aria-checked=true]')];
+    const stops = [...m.querySelectorAll('.menu-item:not(:disabled), .fx-bar[tabindex="0"]')];
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       stops[(stops.indexOf(a) + (e.key === 'ArrowDown' ? 1 : -1) + stops.length) % stops.length]?.focus();
       e.preventDefault();
@@ -45,9 +58,11 @@ export function openMenu(anchor, fill, label, cls = '') {
   const a = anchor.getBoundingClientRect();
   const h = m.offsetHeight;
   const above = a.bottom + 6 + h > innerHeight - 8 && a.top - 6 - h >= 8;
+  m.dataset.side = above ? 'above' : 'below';
   m.style.setProperty('top', `${Math.max(8, above ? a.top - 6 - h : Math.min(a.bottom + 6, innerHeight - h - 8))}px`);
-  m.style.setProperty('left', `${Math.max(8, Math.min(a.left, innerWidth - m.offsetWidth - 8))}px`);
-  (m.querySelector('.menu-item[aria-checked=true]') ?? m.querySelector('.menu-item'))?.focus(); // also scrolls it into view
+  const left = m.classList.contains('align-end') ? a.right - m.offsetWidth : a.left;
+  m.style.setProperty('left', `${Math.max(8, Math.min(left, innerWidth - m.offsetWidth - 8))}px`);
+  (m.querySelector('.menu-item[aria-checked=true]') ?? m.querySelector('.menu-item') ?? m.querySelector('.fx-bar[tabindex="0"]'))?.focus(); // also scrolls it into view
 }
 export const menuItem = ({ ic, label, sub, checked, n, title, onpick }) =>
   el('button', { type: 'button', class: 'menu-item', role: 'menuitemradio', 'aria-checked': String(!!checked), 'data-n': n ?? null, title: title ?? null, onclick: onpick },

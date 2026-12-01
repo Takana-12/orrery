@@ -12,7 +12,7 @@ import { dirname, join, resolve } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import { ControlCore } from '#core';
-import type { AttentionAnswer, ProviderId, ProviderSink, Settings } from '#core';
+import type { AttentionAnswer, ProviderId, ProviderSink, Settings, SideChatModel } from '#core';
 import { CodexAdapter } from '#provider-codex';
 import type { CodexStartOptions } from '#provider-codex';
 import { ClaudeAdapter } from '#provider-claude';
@@ -25,6 +25,9 @@ import { AttachmentFiles } from './infrastructure/attachment-files.ts';
 import { pullRequestOf } from './infrastructure/shell.ts';
 import { postHook } from './infrastructure/webhook.ts';
 import type { HookMessage } from './infrastructure/webhook.ts';
+import { runScript } from './infrastructure/script-runner.ts';
+import type { RunScript } from './infrastructure/script-runner.ts';
+import type { SummaryInput } from '../../provider-shared/src/schedule-summary.ts';
 import { ChosenSpeech } from './infrastructure/speech.ts';
 import type { Speech } from './infrastructure/speech.ts';
 import { Accounts } from './application/accounts.ts';
@@ -69,6 +72,10 @@ export interface AppOptions {
   speech?: Speech;
   /** How a schedule's result reaches its webhook (tests give their own; by default an HTTPS POST, infrastructure/webhook.ts). */
   postHook?: (url: string, m: HookMessage) => Promise<void>;
+  /** How a script schedule's script is run (tests give their own; by default this app's Node, infrastructure/script-runner.ts). */
+  runScript?: RunScript;
+  /** How a script's output is written up (tests give their own; by default the chosen provider's helper model). */
+  summarizeOutput?: (input: SummaryInput, choice: SideChatModel) => Promise<string | null>;
 }
 
 export interface StartSessionInput extends BaseStartInput {
@@ -144,7 +151,15 @@ export class App extends EventEmitter {
     this.usageResumer = new UsageResumer(rt, this.sessions, this.journal, (provider) => this.accounts.refreshLimits(provider));
     this.checker = new Checker(rt, this.sessions, this.secrets, this.journal);
     this.reader = new Reader(rt, this.sessions, this.secrets, this.journal, assistant);
-    this.schedules = new Schedules(rt, { sessions: this.sessions, secrets: this.secrets, journal: this.journal, post: opts.postHook ?? postHook });
+    this.schedules = new Schedules(rt, {
+      sessions: this.sessions,
+      secrets: this.secrets,
+      journal: this.journal,
+      post: opts.postHook ?? postHook,
+      runScript: opts.runScript ?? runScript,
+      summarize: opts.summarizeOutput ?? ((input, choice) => assistant.summarizeOutput(input, choice)),
+      scriptDir: join(home, 'schedule-scripts'),
+    });
 
     this.sampler = setInterval(() => {
       this.processes.sampleAll();
@@ -266,7 +281,8 @@ export class App extends EventEmitter {
   sendKnowledgeTune(text: unknown) { return this.knowledgeTune.send(text); }
   cleanup(sessionId: string) { return this.processes.cleanup(sessionId); }
 
-  prepareVoice() { return this.voice.prepare(); }
+  prepareVoice(input: { id?: unknown; replyTo?: unknown; lastProjectId?: unknown; usual?: unknown } = {}) { return this.voice.prepare(input); }
+  hearVoice(id: unknown, recording: unknown, end: boolean) { return this.voice.hear(id, recording, end); }
   transcribeVoice(recording: unknown) { return this.voice.transcribe(recording); }
   planVoice(input: { text?: unknown; lastProjectId?: unknown; usual?: unknown }) { return this.voice.plan(input); }
   tidyVoice(input: { text?: unknown; sessionId?: unknown }) { return this.voice.tidy(input); }

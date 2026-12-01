@@ -1,7 +1,7 @@
 // The voice layer: one level above the screen on the right. Opened on the home screen, it is not a screen of its own:
 // the home screen's own sphere takes the voice (it swells and comes forward, everything around it recedes; app.css,
 // body[data-voice=home]) and only the words and the controls appear, where the new-work box was. Opened on any other
-// screen, the rail stays in view (not operable) and everything right of it dissolves (body[data-voice=on]); only this
+// screen, the rail stays in view (and in use: its list, limits and buttons work as ever) and everything right of it dissolves (body[data-voice=on]); only this
 // is left there: its own sphere, what was heard, and the work it became.
 // Opened by holding Space (a short press, released sooner, keeps its old meaning) or by the microphone chip of the new-work box or of a
 // piece of work's reply box. Opened on a piece of work's screen, what is said is a reply to it.
@@ -82,6 +82,14 @@ export function voiceKey(e, typing) {
     e.preventDefault();
     return true;
   }
+  // A dialog opened over the layer (the rail's update button asks first) keeps its own keys: Esc closes it, not the layer.
+  if (e.target?.closest?.('dialog[open]')) return true;
+  // The rail stays in use under the layer: a key pressed there is its own (a button's Enter or Space, Tab along it);
+  // only Esc still closes the layer. Nothing reaches the shortcuts of the screens under it.
+  if (e.target?.closest?.('#rail')) {
+    if (e.key === 'Escape') { e.preventDefault(); cancelVoice(); }
+    return true;
+  }
   // Open: the keyboard belongs to the layer, nothing reaches the screens under it.
   // Rewriting a planned request in place: keys are typing. Enter (or Esc) ends the rewrite and gives the keyboard
   // back to the layer, so the next Enter sends; Shift+Enter is a new line, Ctrl+Enter sends at once.
@@ -143,6 +151,15 @@ function voiceBlur() {
 export function mountVoice() {
   document.addEventListener('keyup', voiceKeyup);
   window.addEventListener('blur', voiceBlur);
+  // A click on the rail while the layer is open does what it always does; then the keyboard goes back to the layer, so
+  // Enter still sends and Space held still speaks (unless the click put the focus somewhere of its own, a dialog).
+  $('rail').addEventListener('click', () => {
+    if (store.voice.phase === 'off') return;
+    setTimeout(() => {
+      const a = document.activeElement;
+      if (store.voice.phase !== 'off' && (!a || a === document.body || a.closest('#rail'))) $('voice').focus({ preventScroll: true });
+    });
+  });
 }
 
 // ---- the layer itself ------------------------------------------------------------------------------------------
@@ -150,6 +167,10 @@ export function mountVoice() {
 let layer = null;
 /** What had the focus when the layer opened: it gets it back. */
 let before = null;
+/** What the layer took out of use when it opened (what is right of the rail; on a narrow screen, the rail too). */
+let shut = [];
+/** One column: the layer covers the rail as well. */
+const narrow = matchMedia('(max-width: 560px)');
 
 function build() {
   const root = $('voice');
@@ -261,14 +282,17 @@ export function drawVoice() {
   const home = route().view === 'inbox';
   if (on && !shown) {
     before = document.activeElement;
-    for (const n of document.querySelectorAll('.app, .chat-dock')) n.inert = true;
+    // The rail stays in use beside the layer; only what is under the layer is taken out of reach.
+    shut = [...document.querySelectorAll(narrow.matches ? '.app, .chat-dock' : '.main, .rail-grip, .chat-dock')];
+    for (const n of shut) n.inert = true;
     root.focus({ preventScroll: true });
   } else if (!on && shown) {
     delete b.dataset.voice;
     // The home screen's sphere glides back to its place and size from where it was (app.css).
     b.style.removeProperty('--v-scale');
     b.style.removeProperty('--v-lift');
-    for (const n of document.querySelectorAll('.app, .chat-dock')) n.inert = false;
+    for (const n of shut) n.inert = false;
+    shut = [];
     if (before?.isConnected && !document.activeElement?.matches?.('textarea, input')) before.focus({ preventScroll: true });
     before = null;
     orb.set('rest');

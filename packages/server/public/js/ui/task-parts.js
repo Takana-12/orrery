@@ -1,6 +1,6 @@
 // Parts of a piece of work that several screens show: commands the agent asked for, the human's own steps,
 // and the verdict on the work with its evidence.
-import { act, finishChecks, openPath, reportCommand, runCommand, runStep, setStep } from '../logic/actions.js';
+import { act, finishChecks, finishSteps, openPath, reportCommand, runCommand, runStep, setStep } from '../logic/actions.js';
 import { clock, fullStamp } from '../logic/format.js';
 import { parseMarkdown } from '../logic/markdown.js';
 import { store } from '../logic/store.js';
@@ -165,7 +165,8 @@ export function stepsBox(sess, { titled, aside = null }) {
     el('div', { class: 'steps-head' }, icon('user', 'amber'),
       titled ? el('button', { class: 'quiet t', onclick: open }, sess.taskTitle, workspaceTag(sess)) : el('strong', {}, 'あなたの作業'),
       !titled && el('span', { class: 'note' }, `残り${left}件。すべて済ませると、この作業は完了になります。`),
-      titled && doneButton(sess, 'steps-done'), aside),
+      // Only this list is done here: the work's things to look at (and its requests) are points of their own and stay.
+      titled && el('button', { class: 'steps-done', title: `残りの${steps.filter(openPlainStep).length}件を済ませたことにする`, onclick: () => finishSteps(sess) }, icon('check', 's'), '完了にする'), aside),
     // The inbox lists only what is left (and things to look at are in their project's checklist, see checksBox).
     el('ol', {}, rows.map(({ index: i, step: st, waits }) => el('li', { class: `${st.done ? 'done' : ''}${st.check ? ' look' : ''}${st.prep ? ' prep' : ''}${waits ? ' waits' : ''}` },
       // In the inbox the precondition comes first: it is what has to happen before this step can be done.

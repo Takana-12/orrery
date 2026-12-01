@@ -13,7 +13,8 @@ import type { AssistantModel, HelperModel } from '../src/application/assistant.t
 import { HttpError } from '../src/application/errors.ts';
 import type { Runtime } from '../src/application/runtime.ts';
 import { MAX_VOICE_BYTES, Voice } from '../src/application/voice.ts';
-import { ChosenSpeech, DEFAULT_SPEECH_MODEL, SPEECH_MODELS, SPEECH_SAMPLE_RATE, SherpaSpeech, dropLoop, splitAtPauses, tidyTranscript } from '../src/infrastructure/speech.ts';
+import { ChosenSpeech, DEFAULT_SPEECH_MODEL, SPEECH_MODELS, SPEECH_SAMPLE_RATE, SherpaSpeech, dropLoop, joinTranscripts, splitAtPauses, tidyTranscript } from '../src/infrastructure/speech.ts';
+import { PauseCutter } from '../src/infrastructure/speech-cut.ts';
 import type { Speech, SpeechModel } from '../src/infrastructure/speech.ts';
 import type { VoicePlanInput, VoiceTask, VoiceTidyInput } from '../../provider-shared/src/voice-plan.ts';
 
@@ -35,9 +36,10 @@ function setup(opts: { plan?: (input: VoicePlanInput) => { tasks: VoiceTask[] } 
     transcribe: async (samples) => (heard.push(samples), 'テストを足して'),
     close: () => {},
   };
+  const warmed: string[] = [];
   const asked: { input: VoicePlanInput; choice: unknown }[] = [];
   const tidied: { input: VoiceTidyInput; choice: unknown }[] = [];
-  const helper = (provider: ProviderId): HelperModel => ({ extractPreferences: nothing, tunePreferences: nothing, planVoice: async (input, choice) => (asked.push({ input, choice: { provider, ...choice } }), opts.plan ? opts.plan(input) : { tasks: [{ sessionId: '', projectId: input.projects[0]!.id, provider: 'claude', model: 'opus', effort: 'medium', prompt: 'やって' }] }), tidyVoice: async (input, choice) => (tidied.push({ input, choice: { provider, ...choice } }), opts.tidy ? opts.tidy(input) : input.transcript.replace('プランビ', 'プランB')) });
+  const helper = (provider: ProviderId): HelperModel => ({ extractPreferences: nothing, tunePreferences: nothing, planVoice: async (input, choice) => (asked.push({ input, choice: { provider, ...choice } }), opts.plan ? opts.plan(input) : { tasks: [{ sessionId: '', projectId: input.projects[0]!.id, provider: 'claude', model: 'opus', effort: 'medium', prompt: 'やって' }] }), tidyVoice: async (input, choice) => (tidied.push({ input, choice: { provider, ...choice } }), opts.tidy ? opts.tidy(input) : input.transcript.replace('プランビ', 'プランB')), warmVoice: (kind) => void warmed.push(`${provider} ${kind}`) });
   const assistant = new Assistant(rt, base, { claude: helper('claude'), codex: helper('codex') });
   const signedIn = { claude: true, codex: true, ...opts.signedIn };
   const accounts = {
@@ -45,7 +47,7 @@ function setup(opts: { plan?: (input: VoicePlanInput) => { tasks: VoiceTask[] } 
     listModels: opts.models ?? (async (p: ProviderId) => (p === 'claude' ? [{ id: 'default', label: '既定' }, { id: 'opus', label: 'Opus', efforts: ['low', 'medium'], isDefault: true }] : [{ id: 'gpt', label: 'GPT' }])),
   };
   const voice = new Voice(rt, { speech, assistant, accounts: accounts as never });
-  return { core, events, voice, speech, heard, asked, tidied };
+  return { core, events, voice, speech, heard, asked, tidied, warmed };
 }
 
 const pcm = (seconds: number, amplitude: number) => {
@@ -142,13 +144,13 @@ test('what cannot be planned is refused with a reason, before or after the plann
 
 test('voice settings: defaults, validation, and no event when nothing changes', () => {
   const { core, events } = setup();
-  assert.deepEqual(core.state.settings.voice, { plannerAi: { provider: 'claude', model: 'haiku', effort: '' }, confirm: true });
+  assert.deepEqual(core.state.settings.voice, { plannerAi: { provider: 'claude', model: 'haiku', effort: 'low' }, confirm: true });
   core.setSettings({ voice: { recognizer: ' sense-voice-small ', words: '  Orrery \r\n\n takanaEditor\n' } as never });
   assert.deepEqual([core.state.settings.voice.recognizer, core.state.settings.voice.words], ['sense-voice-small', 'Orrery\ntakanaEditor'], 'one word a line, blank lines dropped');
   core.setSettings({ voice: { recognizer: undefined, words: '' } as never });
   assert.equal(core.state.settings.voice.recognizer, 'sense-voice-small', 'what is not in the patch stays');
   core.setSettings({ voice: { confirm: false } as never });
-  assert.deepEqual(core.state.settings.voice, { plannerAi: { provider: 'claude', model: 'haiku', effort: '' }, confirm: false, recognizer: 'sense-voice-small', words: '' }, 'one field at a time');
+  assert.deepEqual(core.state.settings.voice, { plannerAi: { provider: 'claude', model: 'haiku', effort: 'low' }, confirm: false, recognizer: 'sense-voice-small', words: '' }, 'one field at a time');
   core.setSettings({ voice: { plannerAi: { provider: 'gemini', model: ' m ', effort: 'x'.repeat(99) } } as never });
   assert.deepEqual(core.state.settings.voice.plannerAi, { provider: 'claude', model: 'm', effort: 'x'.repeat(30) });
   assert.equal(core.state.settings.voice.confirm, false);
@@ -178,21 +180,21 @@ test('a recogniser stuck in a loop is cut back to what was said once; real repet
 });
 
 test('the recogniser is the one chosen in settings; an unknown choice is the default, and the other lets its memory go', async () => {
-  assert.equal(DEFAULT_SPEECH_MODEL, 'whisper-turbo', 'English inside Japanese is written as English by default');
-  assert.deepEqual(SPEECH_MODELS.map((m) => m.id), ['whisper-turbo', 'sense-voice-small']);
-  const whisper = SPEECH_MODELS[0]!;
+  assert.equal(DEFAULT_SPEECH_MODEL, 'sense-voice-small', 'by default what was said is read at once');
+  assert.deepEqual(SPEECH_MODELS.map((m) => m.id), ['sense-voice-small', 'whisper-turbo']);
+  const whisper = SPEECH_MODELS[1]!;
   const config = whisper.config('/m') as { whisper: { language: string } };
   assert.equal(config.whisper.language, '', 'the language is detected: forced to Japanese, English speech turns into nonsense');
   assert.ok(Number(whisper.streamOptions?.max_tokens_per_second) >= 15, 'quick Japanese is not cut short');
   let chosen: string | undefined;
   const root = mkdtempSync(join(tmpdir(), 'orrery-voice-'));
   const speech = new ChosenSpeech(root, () => {}, () => chosen);
-  assert.equal(speech.status().id, 'whisper-turbo');
-  chosen = 'sense-voice-small';
   assert.equal(speech.status().id, 'sense-voice-small');
-  chosen = 'nothing-like-it';
+  chosen = 'whisper-turbo';
   assert.equal(speech.status().id, 'whisper-turbo');
-  assert.deepEqual(speech.choices().map((c) => [c.id, c.state, !!c.note]), [['whisper-turbo', 'missing', true], ['sense-voice-small', 'missing', true]]);
+  chosen = 'nothing-like-it';
+  assert.equal(speech.status().id, 'sense-voice-small');
+  assert.deepEqual(speech.choices().map((c) => [c.id, c.state, !!c.note]), [['sense-voice-small', 'missing', true], ['whisper-turbo', 'missing', true]]);
   speech.close();
 });
 
@@ -220,6 +222,149 @@ test('the planner is given the human\'s words to spell with', async () => {
   t.core.setSettings({ voice: { words: 'Unity' } as never });
   await t.voice.plan({ text: 'オルリーの設定画面' });
   assert.deepEqual(t.asked[0]!.input.words?.slice(0, 3), ['Unity', 'Orrery', 'Claude Code']);
+});
+
+/** `seconds` of a steady tone (speech, to the cutter) or of silence, as samples. */
+const tone = (seconds: number, amplitude = 0.3) => Float32Array.from({ length: Math.floor(seconds * SPEECH_SAMPLE_RATE) }, (_, i) => Math.sin(i / 8) * amplitude);
+const hush = (seconds: number) => new Float32Array(Math.floor(seconds * SPEECH_SAMPLE_RATE));
+const toPcm = (...pieces: Float32Array[]) => {
+  const b = Buffer.alloc(pieces.reduce((n, p) => n + p.length, 0) * 2);
+  let at = 0;
+  for (const p of pieces) for (const v of p) b.writeInt16LE(Math.round(v * 32767), at++ * 2);
+  return b;
+};
+const secondsOf = (samples: Float32Array) => samples.length / SPEECH_SAMPLE_RATE;
+const tick = () => new Promise((r) => setImmediate(r));
+
+test('speech is cut into the stretches between pauses as it arrives, however it is handed over', () => {
+  const said = [hush(0.5), tone(2), hush(0.3), tone(1), hush(1), tone(1.5), hush(0.1)];
+  const all = new Float32Array(said.reduce((n, p) => n + p.length, 0));
+  said.reduce((at, p) => (all.set(p, at), at + p.length), 0);
+  for (const step of [all.length, 4000, 333]) {
+    const cutter = new PauseCutter(25);
+    const cut: Float32Array[] = [];
+    let seen = false;
+    for (let at = 0; at < all.length; at += step) {
+      cut.push(...cutter.feed(all.subarray(at, at + step)));
+      // 4.7 s in: the first stretch is over (0.6 s of silence ended it) and nothing has been said since.
+      if (!seen && step === 333 && at + step >= 4.7 * SPEECH_SAMPLE_RATE) {
+        seen = true;
+        assert.deepEqual([cut.length, cutter.speaking, cutter.quiet > 0.7], [1, false, true]);
+      }
+    }
+    assert.equal(cut.length, 1, 'a breath (0.3 s) does not end a stretch; a pause (1 s) does');
+    assert.ok(Math.abs(secondsOf(cut[0]!) - 3.7) < 0.1, `the silence before the first word is left out, a little is kept on each side: ${secondsOf(cut[0]!)}`);
+    assert.equal(cutter.speaking, true);
+    const last = cutter.end()!;
+    assert.ok(Math.abs(secondsOf(last) - 1.8) < 0.1, `the last stretch: ${secondsOf(last)}`);
+    assert.ok(Math.abs(cutter.peak - 0.3) < 0.01);
+  }
+  // A click is not words: nothing to read, and it does not hold back what follows.
+  const quiet = new PauseCutter(25);
+  assert.deepEqual(quiet.feed(new Float32Array([...hush(1), ...tone(0.06), ...hush(2)])), []);
+  assert.deepEqual([quiet.speaking, quiet.end()], [false, null]);
+  // Said without a pause for longer than the recogniser reads well: cut anyway, losing nothing.
+  const long = new PauseCutter(5);
+  const pieces = long.feed(tone(12));
+  const rest = long.end()!;
+  assert.equal(pieces.length, 2);
+  assert.ok(pieces.every((x) => secondsOf(x) <= 5));
+  assert.ok(Math.abs(pieces.reduce((n, x) => n + x.length, 0) + rest.length - 12 * SPEECH_SAMPLE_RATE) <= 320);
+  assert.equal(joinTranscripts(['直して。', '', 'それと', 'fix the', 'tests']), '直して。それとfix the tests');
+});
+
+test('a recording sent while it is made is read stretch by stretch: only the last is left when the human stops', async () => {
+  const t = setup();
+  const says = ['READMEを直して。', 'それとテストも。'];
+  t.speech.transcribe = async (samples) => (t.heard.push(samples), says[t.heard.length - 1] ?? '');
+  t.voice.prepare({ id: 'r1' });
+  assert.deepEqual(await t.voice.hear('r1', toPcm(hush(0.3), tone(2), hush(0.4))), {});
+  assert.equal(t.heard.length, 0, 'still inside the first stretch');
+  await t.voice.hear('r1', toPcm(hush(0.4), tone(1)));
+  assert.equal(t.heard.length, 1, 'the pause ended it: read while the human goes on');
+  assert.deepEqual(await t.voice.hear('r1', toPcm(tone(0.5), hush(0.1)), true), { text: 'READMEを直して。それとテストも。' });
+  assert.equal(t.heard.length, 2);
+  assert.ok(Math.abs(secondsOf(t.heard[1]!) - 1.8) < 0.15, `only what was not yet read is read at the end: ${secondsOf(t.heard[1]!)}`);
+
+  // Silence, a slip of the key, a bad name, a recording that goes on too long, a recogniser that cannot run.
+  assert.deepEqual(await t.voice.hear('r2', toPcm(hush(2)), true), { text: '' });
+  assert.deepEqual(await t.voice.hear('r3', toPcm(tone(0.1)), true), { text: '' });
+  assert.equal(t.heard.length, 2);
+  // A word too short for the cutter to call speech is still read, with all that was recorded around it.
+  assert.deepEqual(await t.voice.hear('r3b', toPcm(hush(0.3), tone(0.1), hush(0.3)), true), { text: '' });
+  assert.equal(t.heard.length, 3);
+  assert.ok(Math.abs(secondsOf(t.heard[2]!) - 0.7) < 0.01);
+  t.heard.length = 2;
+  assert.equal(await status(t.voice.hear('../x', toPcm(tone(1)))), 400);
+  assert.equal(await status(t.voice.hear('r4', Buffer.alloc(3))), 400);
+  await t.voice.hear('r5', Buffer.alloc(MAX_VOICE_BYTES - 2));
+  assert.equal(await status(t.voice.hear('r5', Buffer.alloc(4))), 413);
+  t.speech.transcribe = async () => { throw new Error('音声認識を起動できませんでした'); };
+  assert.equal(await status(t.voice.hear('r6', toPcm(tone(1)), true)), 503);
+});
+
+test('when the human falls silent the plan is made ahead: asked for with the same words, it is there already', async () => {
+  const t = setup({ plan: (input) => ({ tasks: [{ sessionId: '', projectId: input.projects[0]!.id, provider: 'claude', model: 'opus', effort: 'medium', prompt: input.transcript }] }) });
+  const p = t.core.addProject('orrery', process.cwd());
+  const says = ['READMEを直して。', 'それとテストも。'];
+  t.speech.transcribe = async (samples) => (t.heard.push(samples), says[t.heard.length - 1] ?? '');
+  t.voice.prepare({ id: 'r1', lastProjectId: p, usual: {} });
+  assert.deepEqual(t.warmed, ['claude plan'], 'the AI that reads the words is started as the human begins to speak');
+  await t.voice.hear('r1', toPcm(tone(2), hush(0.7)));
+  await tick();
+  assert.equal(t.asked.length, 0, 'a pause is not yet the end');
+  await t.voice.hear('r1', toPcm(hush(0.4)));
+  await tick();
+  assert.deepEqual(t.asked.map((a) => a.input.transcript), ['READMEを直して。'], 'quiet for a second: planned without being asked');
+  assert.deepEqual(t.warmed, ['claude plan', 'claude plan'], 'and another helper waits, should they go on');
+  // They stop there: the page's request is answered with the plan already made.
+  assert.deepEqual(await t.voice.hear('r1', toPcm(hush(0.2)), true), { text: 'READMEを直して。' });
+  const plan = await t.voice.plan({ text: 'READMEを直して。', lastProjectId: p, usual: {} });
+  assert.equal(plan.tasks[0]!.prompt, 'READMEを直して。');
+  assert.equal(t.asked.length, 1, 'the planner was asked once');
+  await t.voice.plan({ text: 'READMEを直して。', lastProjectId: p, usual: {} });
+  assert.equal(t.asked.length, 2, 'a plan made ahead is given out once');
+
+  // They go on: the plan made ahead is not the answer; all that was said is planned.
+  t.heard.length = 0;
+  t.asked.length = 0;
+  t.voice.prepare({ id: 'r2', lastProjectId: p, usual: {} });
+  await t.voice.hear('r2', toPcm(tone(2), hush(1.2)));
+  await tick();
+  assert.equal(t.asked.length, 1);
+  assert.deepEqual(await t.voice.hear('r2', toPcm(tone(1)), true), { text: 'READMEを直して。それとテストも。' });
+  const both = await t.voice.plan({ text: 'READMEを直して。それとテストも。', lastProjectId: p, usual: {} });
+  assert.equal(both.tasks[0]!.prompt, 'READMEを直して。それとテストも。');
+  assert.equal(t.asked.length, 2);
+
+  // A plan made ahead that failed is not kept: the page's own request asks again.
+  let fail = true;
+  const f = setup({ plan: () => (fail ? null : { tasks: [{ sessionId: '', projectId: 'x', provider: 'claude', model: 'opus', effort: 'medium', prompt: 'やって' }] }) });
+  f.core.addProject('orrery', process.cwd());
+  f.voice.prepare({ id: 'r1' });
+  await f.voice.hear('r1', toPcm(tone(2), hush(1.2)));
+  for (let i = 0; i < 5; i++) await tick();
+  assert.equal(f.asked.length, 1);
+  fail = false;
+  await f.voice.hear('r1', Buffer.alloc(0), true);
+  assert.equal((await f.voice.plan({ text: 'テストを足して' })).tasks.length, 1);
+  assert.equal(f.asked.length, 2);
+});
+
+test('a reply spoken on a piece of work has its English put back ahead, too', async () => {
+  const t = setup();
+  const p = t.core.addProject('orrery', process.cwd());
+  const s = t.core.createSession({ projectId: p, provider: 'claude', title: '計画の相談' });
+  t.speech.transcribe = async () => 'プランビでお願い';
+  t.voice.prepare({ id: 'r1', replyTo: s.id });
+  assert.deepEqual(t.warmed, ['claude tidy']);
+  await t.voice.hear('r1', toPcm(tone(1.5), hush(1.2)));
+  for (let i = 0; i < 5; i++) await tick();
+  assert.equal(t.tidied.length, 1);
+  assert.equal(t.asked.length, 0, 'no planner reads a reply');
+  assert.deepEqual(await t.voice.hear('r1', Buffer.alloc(0), true), { text: 'プランビでお願い' });
+  assert.deepEqual(await t.voice.tidy({ text: 'プランビでお願い', sessionId: s.id }), { text: 'プランBでお願い' });
+  assert.equal(t.tidied.length, 1, 'asked once');
 });
 
 test('a long recording is cut at its quietest moments, losing nothing', () => {

@@ -9,11 +9,47 @@ import { confirmAction } from './command-dialog.js';
 import { $, el, put, sync } from './dom.js';
 import { icon } from './icons.js';
 import { loginNotice } from './login-notice.js';
+import { menuItem, openMenu } from './menu.js';
+import { expandRail } from './rail-resize.js';
 import { sectionAnchor, sectionInView, SETTINGS_SECTIONS } from './settings-sections.js';
 import { go, render } from './shell.js';
 import { lampFor, nowLine, PROVIDER, ptag, waitsForBackground, wordFor } from './vocabulary.js';
 
 let rail = null;
+let view = null;
+
+/** The update entry's hover text: what is waiting on GitHub, or what the button does. */
+const updateTitle = () => {
+  const nv = newVersionText(store.state.newVersion);
+  return nv ? `${nv}（押すと取り込んで更新）` : '更新（ソースから作り直して開き直す）';
+};
+
+/**
+ * The foot's one button: everything that used to sit there as a row of small icons, as a list of icon + one word.
+ * The screen now open is ticked, so the list also says where you are.
+ */
+function footMenu() {
+  const items = () => [
+    { ic: 'plus', label: '新しい作業', title: '新しい作業を始める (n)', on: view === 'new', pick: () => go('#/new') },
+    { ic: 'restore', label: '更新', title: updateTitle(), cls: 'update-item', pick: askUpdate },
+    { ic: 'archive', label: 'アーカイブ', title: 'アーカイブ (Ctrl+H)', on: view === 'archive', pick: () => go('#/archive') },
+    { ic: 'gear', label: '設定', title: '設定 (Ctrl+,)', on: view === 'settings', pick: () => go('#/settings') },
+    { ic: 'clock', label: 'スケジュール', title: 'スケジュール（決まった時刻に始める作業）', on: view === 'schedules', pick: () => go('#/schedules') },
+  ];
+  const node = el('button', { type: 'button', class: 'quiet foot-menu', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': 'メニュー', title: 'メニュー' },
+    icon('menu', 's'), icon('down', 'caret'));
+  node.addEventListener('click', () => openMenu(node, ({ close }) => items().map((it) => {
+    const b = menuItem({ ic: it.ic, label: it.label, title: it.title, checked: it.on, onpick: () => { close(); it.pick(); } });
+    if (it.cls) {
+      b.classList.add(it.cls);
+      b.classList.toggle('has-new', !!newVersionText(store.state.newVersion) && !store.updating);
+      b.classList.toggle('busy', !!store.updating);
+      b.disabled = !!store.updating;
+    }
+    return b;
+  }), 'メニュー', 'foot-menu-list align-end'));
+  return node;
+}
 function buildRail() {
   // Four lamps with counts. The first one is also the way back to the home screen.
   const tally = el('div', { class: 'tally', role: 'status' });
@@ -32,16 +68,13 @@ function buildRail() {
   const ram = el('span', {});
   const limits = el('button', { class: 'rail-limits', onclick: () => go('#/usage'), title: '各サービスの利用枠の残り。ほかのアプリでの利用も含みます（クリックで利用状況）' });
   $('rail').replaceChildren(
+    el('button', { type: 'button', class: 'quiet ib rail-expand', title: '一覧を広げる', 'aria-label': '一覧を広げる', 'aria-controls': 'rail', onclick: () => { expandRail(); $('rail-grip').focus(); } }, icon('next')),
     tally,
     authBox,
     el('div', { class: 'rail-scroll' }, toc.node, sendingBox, groups),
     limits,
     el('div', { class: 'rail-foot' }, el('span', { class: 'grow', title: '' }, icon('chip', 's'), ram),
-      el('button', { class: 'quiet', onclick: () => go('#/schedules'), title: 'スケジュール（決まった時刻に始める作業）', 'aria-label': 'スケジュール' }, icon('clock', 's')),
-      el('button', { class: 'quiet', onclick: () => go('#/settings'), title: '設定 (Ctrl+,)', 'aria-label': '設定' }, icon('gear', 's')),
-      el('button', { class: 'quiet', onclick: () => go('#/archive'), title: 'アーカイブ (Ctrl+H)', 'aria-label': 'アーカイブ' }, icon('archive', 's')),
-      el('button', { class: 'quiet update-btn', onclick: askUpdate, title: '更新（ソースから作り直して開き直す）', 'aria-label': 'Orreryを更新' }, icon('restore', 's')),
-      el('button', { class: 'quiet new-work-btn', onclick: () => go('#/new'), title: '新しい作業を始める (n)', 'aria-label': '新しい作業' }, icon('plus', 's'))));
+      footMenu()));
   rail = { cells, home, groups, sendingBox, toc, authBox, ram, limits, sections: new Map() };
   // The plan limits are read here, for as long as the page lives: the rail is always on screen.
   loadUsage().then(() => paintLimits());
@@ -131,12 +164,12 @@ export function renderRail(r) {
   rail.ram.textContent = store.state.resources.processCount ? `${store.state.resources.processCount} × ${mb(store.state.resources.workingSetBytes)}` : '—';
   rail.ram.parentElement.title = store.state.resources.processCount ? `${store.state.resources.processCount}プロセス。${store.state.resources.scope}` : 'エージェントは動いていません';
   paintLimits();
-  const ub = $('rail').querySelector('.update-btn');
+  view = r.view === 'inbox' && r.write ? 'new' : r.view;
+  // The menu button carries the update's state: a dot when a newer version waits, a turn while updating.
+  const ub = $('rail').querySelector('.foot-menu');
   ub.classList.toggle('busy', !!store.updating);
-  ub.disabled = !!store.updating;
-  const nv = newVersionText(store.state.newVersion);
-  ub.classList.toggle('has-new', !!nv && !store.updating);
-  ub.title = nv ? `${nv}（押すと取り込んで更新）` : '更新（ソースから作り直して開き直す）';
+  ub.classList.toggle('has-new', !!newVersionText(store.state.newVersion) && !store.updating);
+  ub.title = newVersionText(store.state.newVersion) ? updateTitle() : 'メニュー';
   // Sign-in notices only for the subscriptions the human uses (設定 → 使うAI).
   const authSig = JSON.stringify([store.state.auth, usableAgents()]);
   if (rail.authBox.dataset.sig !== authSig) {

@@ -76,7 +76,15 @@ test('Claude work is Opus by default and Sonnet for tiny edits; Fable is never r
   });
   const r = await planner.plan(withFable);
   assert.deepEqual(r?.tasks.map((t) => t.model), ['opus', 'claude-fable-5-2']);
-  for (const word of ['Claudeのモデルの選び方', 'Sonnet: ほんとうに細かい改善だけ', '迷ったらOpus', 'Fable: よほどのことがない限り使わない']) assert.ok(shown.includes(word), `the planner is told: ${word}`);
+  for (const word of ['Claudeのモデルの選び方', 'Sonnet: size が tiny のとき。ほんとうに細かい改善だけ', '迷ったらOpus', 'Fable: size が huge のとき。よほどのことがない限り使わない', '"size": "tiny か normal か huge"', 'すぐJSONを書き始めて']) assert.ok(shown.includes(word), `the planner is told: ${word}`);
+  // A helper can be started before the question is known: it is told exactly what the question will come with.
+  const warmed: string[] = [];
+  let system = '';
+  const warming = new VoicePlanner(async (_c, _p, sys) => ((system = sys), JSON.stringify({ tasks: [] })), (choice, sys) => void warmed.push(`${choice.model}/${choice.effort}`, sys));
+  await warming.plan(withFable, { model: 'haiku', effort: 'low' });
+  warming.warm('plan', { model: 'haiku', effort: 'low' });
+  assert.deepEqual(warmed, ['haiku/low', system]);
+  new VoicePlanner(async () => null).warm('tidy'); // a provider that cannot: nothing happens
   const onlyFable = await new VoicePlanner(async () => JSON.stringify({ tasks: [{ project: 'p1', agent: 'claude', prompt: 'c' }] })).plan({ ...withFable, agents: [{ provider: 'claude', models: [fable] }] });
   assert.equal(onlyFable?.tasks[0]?.model, 'claude-fable-5-2', 'Fable is still used when it is the only model offered');
 });

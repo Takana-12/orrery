@@ -3,13 +3,21 @@
 //   node packages/server/test/voice-live.ts [recording.wav ...]     (16 kHz mono 16-bit WAV)
 //   node packages/server/test/voice-live.ts --plan "話した内容"       (planner only)
 //   node packages/server/test/voice-live.ts --tidy [recording.wav ...] (each transcript, its English put back)
+//   node packages/server/test/voice-live.ts --stream [recording.wav ...] (as the app does it: each recording is fed
+//       in at the speed it was spoken, read and planned on the way; says how long the wait is once it has ended.
+//       --linger 1.5 goes on listening to silence that long after the last word, as a human slow to let go does;
+//       --abrupt ends 0.2 s after the last word, as a human quick to let go does)
 // VOICE_MODEL picks the recogniser (an id of SPEECH_MODELS; the default otherwise).
 // Runs under Electron as well (`npx electron packages/server/test/voice-live.ts ...`), which is how the app loads it.
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ClaudeAdapter } from '#provider-claude';
+import { ControlCore, MemoryEventStore } from '#core';
 import type { ProviderSink } from '#core';
+import { Assistant } from '../src/application/assistant.ts';
+import type { Runtime } from '../src/application/runtime.ts';
+import { Voice } from '../src/application/voice.ts';
 import { ChosenSpeech, SPEECH_SAMPLE_RATE } from '../src/infrastructure/speech.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -18,6 +26,8 @@ const planAt = args.indexOf('--plan');
 const said = planAt >= 0 ? [args[planAt + 1] ?? ''] : [];
 const wavs = args.filter((a) => a.toLowerCase().endsWith('.wav'));
 const tidy = args.includes('--tidy');
+const stream = args.includes('--stream');
+const linger = args.includes('--linger') ? Number(args[args.indexOf('--linger') + 1]) || 0 : 0;
 /** What the tidying is told the human says: the same kind of list the app builds (own words, the app, workspaces). */
 const WORDS = ['Orrery', 'Claude Code', 'Codex', 'takanaEditor', 'UnityRunner', 'ledger'];
 
@@ -42,6 +52,57 @@ function readWav(file: string): Float32Array {
 }
 
 let ok = true;
+if (stream) {
+  const sink = { processSpawned() {}, sessionUpdate() {}, transcript() {}, usage() {}, usageLimits() {}, usageBlocked() {}, saveRaw: () => '', attentionOpen: () => '', attentionAcknowledged() {}, attentionWithdrawn() {} } as unknown as ProviderSink;
+  const claude = new ClaudeAdapter(sink);
+  const core = new ControlCore({ store: new MemoryEventStore() } as never);
+  core.start();
+  const orrery = core.addProject('orrery', root);
+  core.addProject('UnityRunner', join(root, 'apps'));
+  core.addProject('ledger', join(root, 'docs'));
+  core.setSettings({ voice: { words: WORDS.join('\n') } as never });
+  const rt = { core, closing: false, notify: () => {}, adapters: {} } as unknown as Runtime;
+  const speech = new ChosenSpeech(process.env.VOICE_MODELS_DIR ?? join(root, '.control-room/models'), () => {}, () => process.env.VOICE_MODEL);
+  await speech.prepare();
+  const assistant = new Assistant(rt, claude as never, { claude: claude as never });
+  const accounts = { view: () => ({ claude: { loggedIn: true }, codex: { loggedIn: false } }), listModels: () => claude.listModels() };
+  const voice = new Voice(rt, { speech, assistant, accounts: accounts as never });
+  await claude.listModels();
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const PIECE = SPEECH_SAMPLE_RATE / 4;
+  for (const [n, file] of wavs.entries()) {
+    let said = readWav(file);
+    if (args.includes('--abrupt')) {
+      let last = said.length - 1;
+      while (last > 0 && Math.abs(said[last]!) < 0.01) last--;
+      said = said.subarray(0, Math.min(said.length, last + SPEECH_SAMPLE_RATE / 5));
+    }
+    const samples = new Float32Array(said.length + Math.floor(linger * SPEECH_SAMPLE_RATE));
+    samples.set(said);
+    const id = `live-${n}`;
+    voice.prepare({ id, lastProjectId: orrery, usual: {} });
+    const began = Date.now();
+    for (let at = 0; at < samples.length; at += PIECE) {
+      const piece = samples.subarray(at, at + PIECE);
+      const b = Buffer.alloc(piece.length * 2);
+      for (let i = 0; i < piece.length; i++) b.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(piece[i]! * 32767))), i * 2);
+      await voice.hear(id, b);
+      // Kept to the clock, so the reading that goes on meanwhile is not counted as time spent speaking.
+      await sleep(Math.max(0, began + ((at + piece.length) / SPEECH_SAMPLE_RATE) * 1000 - Date.now()));
+    }
+    const ended = Date.now();
+    const { text } = await voice.hear(id, Buffer.alloc(0), true);
+    const heardAt = Date.now();
+    const plan = await voice.plan({ text, lastProjectId: orrery, usual: {} }).catch((e) => ({ tasks: [], error: String(e?.message ?? e) }));
+    console.log(`\n${(said.length / SPEECH_SAMPLE_RATE).toFixed(1)} s of speech${linger ? ` + ${linger} s of silence` : ''} (${speech.status().id})`);
+    console.log(`  heard ${heardAt - ended} ms after the end: ${text}`);
+    console.log(`  planned ${Date.now() - ended} ms after the end: ${JSON.stringify(plan.tasks.map((t) => `${t.model}/${t.effort} ${t.prompt}`))}${'error' in plan ? ` ${plan.error}` : ''}`);
+    ok &&= plan.tasks.length > 0;
+  }
+  speech.close();
+  await claude.shutdown();
+  process.exit(ok ? 0 : 1);
+}
 if (wavs.length) {
   let last = '';
   const speech = new ChosenSpeech(process.env.VOICE_MODELS_DIR ?? join(root, '.control-room/models'), () => {

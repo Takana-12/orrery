@@ -8,6 +8,7 @@ import type { RpcMessage } from './jsonrpc.ts';
 import { findCodex } from './find-codex.ts';
 import { PreferenceReader } from '../../provider-shared/src/preferences.ts';
 import { VoicePlanner } from '../../provider-shared/src/voice-plan.ts';
+import { ScheduleSummarizer } from '../../provider-shared/src/schedule-summary.ts';
 import { CodexPreferenceHelper } from './preference-helper.ts';
 import { codexUsageLimits } from './usage-limits.ts';
 
@@ -49,6 +50,12 @@ export class CodexAdapter implements ProviderAdapter {
   private readonly preferences = new PreferenceReader(this.preferenceHelper.ask);
 
   private readonly voicePlanner = new VoicePlanner(this.preferenceHelper.ask);
+  private readonly summarizer = new ScheduleSummarizer(this.preferenceHelper.ask);
+
+  /** A script schedule's output, written up as the human asked (same prompt on either provider). */
+  summarizeOutput(...args: Parameters<ScheduleSummarizer['summarize']>) {
+    return this.summarizer.summarize(...args);
+  }
 
   /** Voice input: what was said, split into pieces of work (same prompt and validation on either provider). */
   planVoice(...args: Parameters<VoicePlanner['plan']>) {

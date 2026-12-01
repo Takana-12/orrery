@@ -12,6 +12,7 @@ import type { Journal } from './journal.ts';
 import type { Knowledge } from './knowledge.ts';
 import { message, mustProject, mustProvider, mustSession } from './runtime.ts';
 import type { Runtime } from './runtime.ts';
+import { asksForSchedule, scheduleBrief } from './schedule-brief.ts';
 import type { Scheduler } from './scheduler.ts';
 import type { Secrets } from './secrets.ts';
 import type { Workspaces } from './workspaces.ts';
@@ -69,6 +70,8 @@ export class Sessions {
   private readonly deferred = new Map<string, { text: string; effort: string | null; previousEffort: string | null }>();
   /** Automatic resume messages waiting for a slot; turning the feature off cancels these as well as future timers. */
   private readonly automaticResumes = new Set<string>();
+  /** A manual name takes priority over a helper that is still generating one. */
+  private readonly pendingTitles = new Set<string>();
   private readonly rt: Runtime;
   private readonly d: SessionDeps;
 
@@ -142,10 +145,11 @@ export class Sessions {
     });
     if (!given) {
       // Name it in the background; the provisional name (start of the instruction) stays if this fails.
+      this.pendingTitles.add(s.id);
       assistant.queue(
         (m) => m.generateTitle(input.prompt),
         (title) => {
-          if (title && !rt.closing) rt.core.renameTask(s.id, secrets.redact(title));
+          if (this.pendingTitles.delete(s.id) && title && !rt.closing) rt.core.renameTask(s.id, secrets.redact(title));
         },
       );
     }
@@ -176,11 +180,15 @@ export class Sessions {
         return;
       }
       const k = await preferences;
-      const preamble = [appWide, own, k.text, alsoNote(also)].filter(Boolean).join('\n\n');
+      // A request for something regular gets how Orrery runs a script on a schedule (application/schedule-brief.ts).
+      // Not for a schedule's own runs: their instruction says "every morning" because they are the regular thing.
+      const brief = !input.scheduleId && asksForSchedule(input.prompt) ? scheduleBrief() : '';
+      const preamble = [appWide, own, k.text, alsoNote(also), brief].filter(Boolean).join('\n\n');
       const said: string[] = [];
       if (appWide || own) said.push(`${appWide && own ? '設定とプロジェクトの' : own ? 'プロジェクトの' : '設定の'}「デフォルトメッセージ」`);
       if (k.domains.length) said.push(`こだわり（${k.domains.join('、')}）`);
       if (also.length) said.push(`ほかのワークスペース（${also.map((p) => p.name).join('、')}）の場所`);
+      if (brief) said.push('スケジュール（定期実行するスクリプト）の作り方');
       if (said.length) journal.write(s.id, 'system', `${said.join('と')}を先頭に付けて送りました。${k.dropped ? `${k.dropped} セクションは、添付上限の5,000字まで送りました（保存した全文は残っています）。` : ''}`);
       await rt.adapters[s.provider].startSession({ ...base, prompt: composeFirstMessage(preamble, input.prompt), shownPrompt: preamble ? input.prompt : undefined, env: this.envOf(s) });
     });
@@ -340,6 +348,7 @@ export class Sessions {
   rename(sessionId: string, title: string): void {
     mustSession(this.rt, sessionId);
     if (!title?.trim()) throw new HttpError(400, '名前が空です');
+    this.pendingTitles.delete(sessionId);
     this.rt.core.renameTask(sessionId, title);
   }
 

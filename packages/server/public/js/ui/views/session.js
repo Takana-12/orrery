@@ -5,12 +5,14 @@ import { ago, agoWord, clock, mb } from '../../logic/format.js';
 import { isSendChord, SEND_KEYS } from '../../logic/platform.js';
 import { sessionModel, workspacesOf } from '../../logic/selectors.js';
 import { store } from '../../logic/store.js';
+import { missingOf, missingText } from '../../logic/schedules.js';
 import { toolSummary } from '../../logic/text.js';
 import { beginVoice } from '../../logic/voice.js';
 import { attachments } from '../attachments.js';
 import { $, autoGrow, el, put, sync } from '../dom.js';
 import { effortPicker } from '../effort-picker.js';
 import { icon } from '../icons.js';
+import { sessionName } from '../session-name.js';
 import { go, render, ui } from '../shell.js';
 import { finishWork, richText, stepsBox, verdictNodes } from '../task-parts.js';
 import { ticket, ticketSig } from '../ticket.js';
@@ -49,13 +51,12 @@ export function sessionView(id) {
     // so the screen is rebuilt on the next push instead of staying on "not found".
     return { key: 'missing', update() {} };
   }
-  const title = el('span', {});
+  const name = sessionName(id);
   const stateEl = el('span', { class: 's-state' });
   const meta = el('div', { class: 's-meta' });
   const acts = el('div', { class: 's-acts' });
   const err = el('div', { class: 'err', role: 'alert' });
   const verdict = el('div', { class: 'verdict' });
-  const renameBtn = el('button', { class: 'quiet ib', title: '名前を変える', 'aria-label': '名前を変える', onclick: () => { const cur = store.state.sessions.find((x) => x.id === id)?.taskTitle ?? ''; const next = prompt('作業の名前', cur); if (next && next.trim() && next !== cur) act(id, 'rename', { title: next }); } }, icon('pencil', 's'));
   const log = el('div', { class: 'inner' }, el('div', { class: 'note' }, '記録を読み込んでいます…'));
   const earlier = el('button', { class: 'quiet', hidden: true }, '以前の記録を読み込む');
   const jump = el('div', { class: 's-jump', hidden: true }, el('button', { class: 'ib', title: '新しい記録へ', 'aria-label': '新しい記録へ', onclick: () => { body.scrollTop = body.scrollHeight; } }, icon('down')));
@@ -84,7 +85,7 @@ export function sessionView(id) {
   $('main').replaceChildren(screen);
   put(screen,
     el('header', { class: 's-head' },
-      el('div', { class: 's-title' }, el('button', { class: 'quiet ib back', onclick: () => go('#/'), 'aria-label': '一覧に戻る' }, icon('back')), el('h1', {}, title), renameBtn, stateEl, acts),
+      el('div', { class: 's-title' }, el('button', { class: 'quiet ib back', onclick: () => go('#/'), 'aria-label': '一覧に戻る' }, icon('back')), name.node, stateEl, acts),
       meta, verdict, err),
     body, foot);
   const showSteps = (yes) => {
@@ -192,10 +193,12 @@ export function sessionView(id) {
         el('div', { class: 'msg user unsent' }, icon('user'), el('div', {}, el('div', { class: 'text' }, m.text), el('div', { class: 'when' }, icon(m.sent ? 'clock' : 'running', m.sent ? 's' : 's spin'), m.sent ? ' 送信済み（エージェントの開始待ち）' : ' 送信中'))));
       if (s.completion !== 'human_steps') stepsShown.delete(id); // the next list of steps is shown first again
       const res = s.resources;
-      const sig = [s.lifecycle, s.completion, s.task?.kind, s.task?.kindPinned, s.taskTitle, s.effort, s.approvalMode, s.deferredMessage, s.busyWith, s.awaitingBackground, JSON.stringify(s.usageResume ?? null), (s.background ?? []).join('、'), others.length, JSON.stringify(s.task?.humanSteps ?? null), stepsShown.get(id), store.everyStep.has(id), s.queuePosition, s.task?.validating, s.task?.validation?.at, s.task?.fixRounds, s.live, s.process, s.model, s.archived, s.resumability, JSON.stringify(s.pullRequest ?? null), res?.processCount, res && Math.round(res.workingSetBytes / 5e6), s.error, store.errors.get(id), ago(s.lifecycleSince)].join('|');
+      // Schedules this work handed over (application/schedules.ts intake): one chip each, opening its form.
+      const made = (store.state.schedules ?? []).filter((x) => x.source?.sessionId === id).map((x) => ({ id: x.id, name: x.name || 'スクリプト', enabled: x.enabled, lack: missingText(missingOf(x)) }));
+      const sig = [JSON.stringify(made), s.lifecycle, s.completion, s.task?.kind, s.task?.kindPinned, s.taskTitle, s.effort, s.approvalMode, s.deferredMessage, s.busyWith, s.awaitingBackground, JSON.stringify(s.usageResume ?? null), (s.background ?? []).join('、'), others.length, JSON.stringify(s.task?.humanSteps ?? null), stepsShown.get(id), store.everyStep.has(id), s.queuePosition, s.task?.validating, s.task?.validation?.at, s.task?.fixRounds, s.live, s.process, s.model, s.archived, s.resumability, JSON.stringify(s.pullRequest ?? null), res?.processCount, res && Math.round(res.workingSetBytes / 5e6), s.error, store.errors.get(id), ago(s.lifecycleSince)].join('|');
       if (sig !== headSig) {
         headSig = sig;
-        title.textContent = s.taskTitle;
+        name.set(s.taskTitle);
         document.title = `${s.taskTitle} — Orrery`;
         const doing = s.busyWith && BUSY_WORD[s.busyWith];
         const word = doing || (waitsBg ? wordFor(s) : s.lifecycle === 'queued' && s.queuePosition ? `順番待ち ${s.queuePosition}番目` : def.word);
@@ -211,6 +214,8 @@ export function sessionView(id) {
           el('span', { class: 'path', title: s.cwd }, s.cwd),
           s.worktree && el('span', { title: s.worktree.removed ? (s.worktree.keptBranch ? '作業用フォルダは片付け済み。変更はこのブランチに残っています' : '作業用フォルダは片付け済み') : `この作業専用のフォルダ（git worktree）。完了にするか片付けると自動で削除されます\n${s.worktree.path}` }, icon('branch', 's'), s.worktree.branch, s.worktree.removed ? '（片付け済み）' : ''),
           s.pullRequest && prLink(s.pullRequest),
+          ...made.map((x) => el('button', { type: 'button', class: 'chip', title: x.lack ? `この作業が作ったスケジュール。オンにする前に設定するもの: ${x.lack}` : 'この作業が作ったスケジュール', onclick: () => { store.scheduleOpen = x.id; go('#/schedules'); } },
+            icon('clock', 's'), `スケジュール「${x.name}」`, x.lack ? '（要設定）' : x.enabled ? '' : '（オフ）')),
           el('span', { title: 'エージェント' }, icon(s.provider in PROVIDER ? s.provider : 'agent', 's'), PROVIDER[s.provider]),
           s.model && el('span', { title: 'モデル' }, icon('model', 's'), s.model),
           s.effort && el('span', { title: '思考量' }, icon('bolt', 's'), EFFORT[s.effort] ?? s.effort),
@@ -220,18 +225,23 @@ export function sessionView(id) {
           s.background?.length && el('span', { title: 'エージェントがバックグラウンドで動かしている作業' }, icon('running', 's'), s.background.join('、')),
           s.resumability === 'unrecoverable' && el('span', { class: 'red' }, icon('error', 's'), '再開できません'));
         const ib = (ic, label, onclick, cls = '') => el('button', { class: `ib ${cls}`, title: label, 'aria-label': label, onclick, disabled: !!s.busyWith }, icon(ic, 's'));
+        const accepted = s.completion === 'accepted';
+        const putAway = () => { act(id, 'archive'); go('#/'); };
         put(acts,
           busy && ib('stop', s.lifecycle === 'queued' ? '取り消す' : '中断する', () => act(id, 'interrupt')),
           waitsBg && ib('done', 'バックグラウンドの作業を待たずに、いまの返答を完了として扱う', () => act(id, 'finish')),
           !busy && s.live && s.provider === 'claude' && ib('power', 'メモリを空ける（プロセスを終了します。会話は残り、次の指示で再開します）', () => act(id, 'stop')),
           leftovers && ib('trash', `残ったプロセス${res.processCount}個を終了`, () => confirm(`この作業が残した ${res.processCount} 個のプロセスを終了します。`) && act(id, 'cleanup'), 'danger'),
-          !busy && !s.archived && ib('archive', '片付ける（会話も履歴も消えず、いつでも戻せます）', () => { act(id, 'archive'); go('#/'); }),
+          !busy && !s.archived && !accepted && ib('archive', '片付ける（会話も履歴も消えず、いつでも戻せます）', putAway),
           s.archived && ib('restore', '一覧に戻す', () => act(id, 'unarchive')),
+          others.length > 0 && el('button', { class: 'primary', title: `次の判断待ちへ（${others.length}件）`, 'aria-label': `次の判断待ちへ（${others.length}件）`, onclick: () => go(`#/s/${others[0].sessionId}`) }, icon('attention', 's'), String(others.length)),
           // Calling it done is the human's call at any point; an agent still on it is stopped first (after asking).
-          s.completion === 'accepted'
-            ? el('button', { class: 'done-btn', title: '完了を取り消して作業に戻す', onclick: () => act(id, 'reopen') }, icon('restore', 's'), '作業に戻す')
-            : el('button', { class: 'done-btn primary', title: 'この作業を完了にして片付ける（いつでも戻せます）', onclick: async () => { if (await finishWork(s)) go('#/'); } }, icon('check', 's'), '完了にする'),
-          others.length > 0 && el('button', { class: 'primary', title: `次の判断待ちへ（${others.length}件）`, 'aria-label': `次の判断待ちへ（${others.length}件）`, onclick: () => go(`#/s/${others[0].sessionId}`) }, icon('attention', 's'), String(others.length)));
+          // Finishing the last human step accepts the task but leaves it here: it still needs a way to be put away.
+          accepted
+            ? s.archived
+              ? el('button', { class: 'done-btn', title: '完了を取り消して作業に戻す', disabled: !!s.busyWith, onclick: () => act(id, 'reopen') }, icon('restore', 's'), '作業に戻す')
+              : el('button', { class: 'done-btn primary', title: '完了済みの作業を片付ける（会話も履歴も消えず、いつでも戻せます）', disabled: busy || !!s.busyWith, onclick: putAway }, icon('archive', 's'), '片付ける')
+            : el('button', { class: 'done-btn primary', title: 'この作業を完了にして片付ける（いつでも戻せます）', disabled: !!s.busyWith, onclick: async () => { if (await finishWork(s)) go('#/'); } }, icon('check', 's'), '完了にする'));
         err.textContent = store.errors.get(id) ?? s.error ?? '';
         const steps = s.completion === 'human_steps' ? s.task?.humanSteps ?? [] : [];
         const stepsMode = steps.length > 0 && stepsShown.get(id) !== false;
@@ -247,7 +257,6 @@ export function sessionView(id) {
           put(verdict, el('div', { class: 'verdict-line' }, icon('user', 'amber'), el('strong', {}, 'あなたの作業'), el('span', { class: 'note' }, `残り${left}件`)));
         } else put(verdict, verdictNodes(s));
         const sendWord = holds ? '終わったら送る' : s.live ? '送る' : '再開して送る';
-        put(send, icon(holds ? 'clock' : s.live ? 'send' : 'restore'));
         send.title = `${sendWord} (${SEND_KEYS})`;
         send.setAttribute('aria-label', sendWord);
         text.placeholder = holds ? '次に頼むことを書いておけます（いまの作業が終わったら自動で送ります）' : s.lifecycle === 'interrupted' ? '続きの指示を書く' : '追加の指示を書く';

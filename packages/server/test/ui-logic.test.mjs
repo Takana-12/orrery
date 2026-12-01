@@ -882,6 +882,16 @@ test('home: a finished report (research) is on the arc as a report, under the sa
   assert.deepEqual(entries.map((e) => [e.key, e.kind]).sort(), [['finished:built', 'finished'], ['finished:found', 'report'], ['finished:unknown', 'finished']]);
 });
 
+test('home: finished replies are the right end of the arc, oldest on the left and the newest on the far right', () => {
+  const state = snapshot([
+    sess('middle', { unread: true, lifecycleSince: NOW - 2000, updatedAt: NOW }),
+    sess('newest', { unread: true, lifecycleSince: NOW - 1000, updatedAt: NOW - 5000 }),
+    sess('oldest', { unread: true, lifecycleSince: NOW - 3000, updatedAt: NOW - 3000 }),
+    sess('stopped', { lifecycle: 'error', completion: null }),
+  ]);
+  assert.deepEqual(arcEntries(state).map((e) => e.key), ['problem:stopped', 'finished:oldest', 'finished:middle', 'finished:newest']);
+});
+
 test('a report opening: whole when short, else cut at a sentence that ends late enough, blank lines dropped', () => {
   assert.deepEqual(excerpt('短い答え。'), { text: '短い答え。', more: false });
   assert.deepEqual(excerpt('一段落目。\n\n\n二段落目。'), { text: '一段落目。\n二段落目。', more: false });
@@ -937,12 +947,20 @@ test('home: the arc is a parabola open upwards, symmetric, its lowest point in t
   assert.equal(many[0].rise, 30); // the ends are `depth` above the middle
 });
 
-test('home: a point keeps its orbit, new ones go where there are fewest, and fewer orbits move the rest inward', () => {
-  let rings = assignRings(new Map(), ['a', 'b', 'c', 'd'], 3);
-  assert.deepEqual([...rings], [['a', 0], ['b', 1], ['c', 2], ['d', 0]]);
-  rings = assignRings(rings, ['b', 'c', 'd', 'e'], 3); // a went away: e fills its orbit
-  assert.deepEqual([...rings], [['b', 1], ['c', 2], ['d', 0], ['e', 0]]);
-  rings = assignRings(rings, ['b', 'c', 'd', 'e'], 2);
-  assert.deepEqual([...rings], [['b', 1], ['d', 0], ['e', 0], ['c', 1]]);
-  assert.equal(assignRings(new Map(), ['x'], 9).get('x'), 0);
+test('home: each new piece of work opens its own orbit up to five, then joins one at random; a point keeps its orbit', () => {
+  const keys = ['a', 'b', 'c', 'd', 'e'];
+  let rings = assignRings(new Map(), ['a']);
+  assert.deepEqual([...rings], [['a', 0]]);
+  rings = assignRings(rings, keys);
+  assert.deepEqual([...rings], [['a', 0], ['b', 1], ['c', 2], ['d', 3], ['e', 4]]);
+  // the sixth and after: all five orbits are in use, so the draw decides
+  const draws = [0.5, 0.99, 0];
+  rings = assignRings(rings, [...keys, 'f', 'g', 'h'], () => draws.shift());
+  assert.deepEqual([...rings].slice(5), [['f', 2], ['g', 4], ['h', 0]]);
+  assert.deepEqual([...rings].slice(0, 5), [['a', 0], ['b', 1], ['c', 2], ['d', 3], ['e', 4]]);
+  // c and f went away (orbit 2 is still in use by none): the next one opens it again instead of drawing
+  rings = assignRings(rings, ['a', 'b', 'd', 'e', 'g', 'h', 'i'], () => assert.fail('no draw while an orbit is free'));
+  assert.equal(rings.get('i'), 2);
+  // never more than five orbits, even if the draw says 1
+  assert.equal(assignRings(rings, [...rings.keys(), 'j'], () => 1).get('j'), 4);
 });

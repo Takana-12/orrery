@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { store } from '../public/js/logic/store.js';
 import { removeSchedule, runSchedule, saveSchedule, setScheduleEnabled } from '../public/js/logic/actions.js';
-import { draftEnv, draftOf, draftProblem, hookLabelOf, nextText, ruleText, runLook, saveBody, scheduleSaveEffect } from '../public/js/logic/schedules.js';
+import { draftEnv, draftOf, draftProblem, hookLabelOf, missingOf, missingText, nextText, ruleText, runLook, saveBody, scheduleSaveEffect } from '../public/js/logic/schedules.js';
 import { nextRunAt } from '../public/js/logic/schedule-rule.js';
 
 const local = (y, mo, d, h = 0, mi = 0) => new Date(y, mo - 1, d, h, mi).getTime();
@@ -133,4 +133,37 @@ test('a form says what is missing before anything is sent, and shows the variabl
   assert.deepEqual(draftEnv(saved(), e).map((v) => [v.name, v.added]), [['NEW_ONE', true]]);
   assert.equal(saveBody(e).hook, undefined, 'the saved address is kept unless changed');
   assert.deepEqual(saveBody(e).env, { TOKEN: null, NEW_ONE: 'abc' });
+});
+
+// ---- script schedules ----
+
+test('a script run is told by its phase and its result; one that printed nothing says so', () => {
+  assert.equal(runLook({ outcome: 'started', sessionId: null, phase: 'running', delivery: { phase: 'waiting' } }).word, '実行中');
+  assert.equal(runLook({ outcome: 'started', sessionId: null, phase: 'summarizing', delivery: { phase: 'waiting' } }).word, 'まとめ中');
+  assert.equal(runLook({ outcome: 'done', sessionId: null, output: '', delivery: { phase: 'none' } }).word, '出力なし');
+  assert.equal(runLook({ outcome: 'done', sessionId: null, output: 'x', delivery: { phase: 'sent' } }).word, '送信済み');
+  assert.equal(runLook({ outcome: 'done', sessionId: null, output: 'x', delivery: { phase: 'none' } }).word, '完了');
+});
+
+test('what a schedule lacks counts the draft, its own variables and the workspace\'s (as the server counted them)', () => {
+  const sc = saved({ kind: 'script', script: 'x', needs: { env: [{ name: 'GITHUB_TOKEN', note: '' }, { name: 'SHARED', note: '' }], webhook: true }, env: [], missingEnv: ['GITHUB_TOKEN'], hookMissing: true });
+  assert.equal(missingText(missingOf(sc)), 'GITHUB_TOKEN、Webhook の送り先', 'SHARED is the workspace\'s');
+  const d = { ...draftOf(sc), env: { GITHUB_TOKEN: 'ghp' }, hook: 'https://discord.com/api/webhooks/1/t' };
+  assert.equal(missingText(missingOf(sc, d)), '');
+  assert.equal(draftProblem({ ...draftOf(sc), enabled: true }, Date.now(), sc), 'オンにする前に設定してください: GITHUB_TOKEN、Webhook の送り先');
+  assert.equal(draftProblem({ ...draftOf(sc), enabled: false }, Date.now(), sc), '', 'off, it can be saved as it is');
+  assert.equal(draftProblem({ ...draftOf(sc), script: ' ', enabled: false }), 'スクリプトを書いてください');
+  assert.deepEqual(saveBody(d).needs, sc.needs, 'a script sends its script and needs');
+  assert.equal(saveBody(d).kind, 'script');
+});
+
+test('turning on a schedule that lacks settings opens its form with what to set, and sends nothing', async () => {
+  reset(snapshot([saved({ kind: 'script', script: 'x', enabled: false, nextAt: null, needs: { env: [{ name: 'TOKEN_X', note: '' }], webhook: false }, env: [], missingEnv: ['TOKEN_X'], hookMissing: false })]));
+  const calls = server(200);
+  const r = await setScheduleEnabled('sc-1', true);
+  assert.equal(r.status, 400);
+  assert.equal(calls.length, 0);
+  assert.equal(store.state.schedules[0].enabled, false);
+  assert.equal(store.scheduleOpen, 'sc-1');
+  assert.match(store.scheduleDrafts.get('sc-1').error, /TOKEN_X/);
 });

@@ -268,7 +268,7 @@ export function newWorkForm() {
   });
   // Shown for SENT_MS. The title is cut to whatever fits on one line at the current width (CSS ellipsis), so the
   // note never wraps; "を始めました" and "開く" always stay whole.
-  const SENT_MS = 5000;
+  const SENT_MS = 3000;
   const paintSent = () => {
     const x = store.newDraft.sent && Date.now() - store.newDraft.sent.at < SENT_MS - 100 ? store.newDraft.sent : null;
     if (sentNote.dataset.id === (x?.id ?? '')) return;
@@ -283,8 +283,16 @@ export function newWorkForm() {
       return;
     }
     if (sentNote.firstChild) { sentNote.style.animation = 'none'; void sentNote.offsetWidth; sentNote.style.animation = ''; } // a newer one comes in afresh
-    put(sentNote, [icon('check', 's green'), el('span', { class: 'what' }, '「', el('span', { class: 'cut', title: x.title }, x.title), '」を始めました'), el('button', { type: 'button', class: 'quiet', onclick: () => go(`#/s/${x.id}`) }, '開く')]);
-    setTimeout(() => { if (ui.view?.key === 'inbox') ui.view.update(route()); }, SENT_MS);
+    put(sentNote, [
+      icon('check', 's green'),
+      el('span', { class: 'what' }, '「', el('span', { class: 'cut', title: x.title }, x.title), '」を始めました'),
+      el('button', { type: 'button', class: 'quiet', onclick: () => go(`#/s/${x.id}`) }, '開く'),
+      el('button', { type: 'button', class: 'quiet ib', title: '閉じる', 'aria-label': '閉じる', onclick: () => {
+        if (store.newDraft.sent === x) store.newDraft.sent = null;
+        paintSent();
+      } }, icon('x', 's')),
+    ]);
+    setTimeout(() => { if (ui.view?.key === 'inbox') ui.view.update(route()); }, Math.max(0, SENT_MS - (Date.now() - x.at)));
   };
 
   syncForm();

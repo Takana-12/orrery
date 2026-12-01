@@ -5,11 +5,10 @@
 // Each point has its workspace written faintly under it. A click on a point brings that thing up front in a panel, with
 // the same answers and buttons it always had; closing the panel (its button, Esc, or a tap outside) shrinks it back into that point.
 // Space and n open home with the box ready to type into; i as it is.
-import { arcEntries, arcSpots, assignRings, orbitEntries } from '../../logic/orbits.js';
+import { MAX_RINGS, arcEntries, arcSpots, assignRings, orbitEntries } from '../../logic/orbits.js';
 import { store } from '../../logic/store.js';
 import { $, el, sync } from '../dom.js';
 import { icon } from '../icons.js';
-import { orbitRings } from '../orbit-rings.js';
 import { voiceOrb } from '../voice-orb.js';
 import { beginVoice, voiceLevel } from '../../logic/voice.js';
 import { homeVoiceMode } from '../voice-layer.js';
@@ -44,7 +43,7 @@ const ORBITS = [
 const YOURS = new Set(['ask', 'waiting', 'look', 'steps']);
 const FAULT = new Set(['fix', 'problem']);
 /** How a kind of thing is named for screen readers and in the point's tooltip. */
-const KIND_WORD = { running: '実行中', queued: '順番待ち', ask: '回答待ち', waiting: '操作待ち', look: '確認すること', steps: 'あなたの作業', fix: '検証に失敗', candidate: '完了にできる', problem: '止まっている', finished: '返答が完了', report: '調査の結果', news: '新しいこだわり' };
+const KIND_WORD = { running: '実行中', queued: '順番待ち', ask: '回答待ち', waiting: '操作待ち', look: '確認すること', steps: 'あなたの作業', fix: '検証に失敗', candidate: '完了にできる', problem: '止まっている', finished: '返答が完了', report: '調査の結果' };
 
 /** Esc closes the panel of the home screen that is on screen (one listener for every home screen ever drawn). */
 let escape = null;
@@ -83,7 +82,9 @@ export function homeView() {
   room.observe(foot);
   $('main').replaceChildren(screen);
 
-  const ringCount = orbitRings();
+  // Every orbit has its place from the start; one is drawn only while a point is on it (assignRings opens a new one for
+  // each new piece of work, up to MAX_RINGS), so an orbit that appears does not move the others.
+  const ringCount = MAX_RINGS;
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   /**
    * key → { entry, node, arc (on the arc, not an orbit), ring, a (its place on the orbit, eased), spot (its place on
@@ -434,7 +435,7 @@ export function homeView() {
       work.update();
       const going = orbitEntries(store.state);
       const waiting = arcEntries(store.state);
-      ringOf = assignRings(ringOf, going.map((e) => e.key), ringCount);
+      ringOf = assignRings(ringOf, going.map((e) => e.key));
       const now = new Set([...going, ...waiting].map((e) => e.key));
       /** session id → its point that goes away this moment */
       const leaving = new Map();
@@ -462,7 +463,7 @@ export function homeView() {
           label(p);
         }
       }
-      // The arc's points lie in the order of their entries: the most pressing on the left.
+      // The arc's points lie in the order of their entries: the most pressing on the left, finished replies at the right end (newest last).
       for (const p of onArc) { points.delete(p.entry.key); points.set(p.entry.key, p); }
       // A new point on an orbit starts at its own place there, not gliding in from the first one's.
       const byRing = new Map();

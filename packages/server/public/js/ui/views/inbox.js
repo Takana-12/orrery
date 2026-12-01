@@ -1,7 +1,7 @@
 // Inbox: what the home screen's panel shows for one thing that waits for the human, or for work that is still going
 // (logic/orbits.js decides which things those are). Each carries the actions that make sense for it, so nothing has to be opened just to answer,
 // reply, finish, stop or put away.
-import { act, markKnowledgeSeen, sendMessage } from '../../logic/actions.js';
+import { act, sendMessage } from '../../logic/actions.js';
 import { composerChoice } from '../../logic/ai.js';
 import { ago, agoWord } from '../../logic/format.js';
 import { store } from '../../logic/store.js';
@@ -130,15 +130,6 @@ const verdictRow = (s) => el('div', { class: 'result verdict-row' },
   store.errors.has(s.id) && el('span', { class: 'x err' }, store.errors.get(s.id)));
 const vSig = (s) => [s.completion, s.taskTitle, s.projectName, s.task?.validation?.at, store.errors.get(s.id)].join('|');
 
-const newsRow = (x) => el('div', { class: 'result kn-news' },
-  icon('bulb', 's'),
-  el('button', { class: 'quiet t', title: 'こだわりの画面で見る・直す', onclick: () => go('#/knowledge') }, `${x.count}件のこだわりを自動で記録しました`),
-  el('span', { class: 'do' },
-    el('button', { onclick: () => go('#/knowledge') }, icon('pencil', 's'), '見る・直す'),
-    el('button', { title: '内容はそのままで、新着から外す', onclick: () => markKnowledgeSeen() }, icon('check', 's'), '確認済み')),
-  el('div', { class: 'x kn-added' }, ...x.lines.map((line) => el('p', {}, line))));
-const newsSig = (x) => x.lines.join('\n');
-
 /** What one orbit entry (logic/orbits.js) is drawn as, and the signature that says when to draw it again. */
 const VIEWS = {
   ask: { build: (e) => ticket(e.item), sig: (e) => ticketSig(e.item) },
@@ -150,7 +141,6 @@ const VIEWS = {
   problem: { build: (e) => problemRow(e.s), sig: (e) => rowSig(e.s) },
   finished: { build: (e) => finishedRow(e.s), sig: (e) => rowSig(e.s) },
   report: { build: (e) => reportRow(e.s), sig: (e) => rowSig(e.s) },
-  news: { build: (e) => newsRow(e.news), sig: (e) => newsSig(e.news) },
   running: { build: (e) => goingRow(e.s), sig: (e) => rowSig(e.s) },
   queued: { build: (e) => goingRow(e.s), sig: (e) => rowSig(e.s) },
 };

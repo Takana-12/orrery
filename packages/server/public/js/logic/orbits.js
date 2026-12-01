@@ -1,16 +1,14 @@
 // The home screen's orrery. Work that is still going circles the sphere, each on its own orbit; every thing that
 // waits for the human to decide or look at something lies still on a wide, shallow arc just above the new-work box: a
 // request to answer, an agent that waits for the human without a request, the human's own steps, a failed check, work
-// that can be called done, work that stopped, a finished reply not yet read, and the preferences recorded by themselves.
+// that can be called done, work that stopped, and a finished reply not yet read.
 // When work that was going comes to wait for the human, its light leaves its orbit and glides down to the arc (the
 // view links the two by `sid`, the session's id).
 // No DOM here: the view (ui/views/home.js) draws what this returns.
-import { knowledgeNews } from './knowledge.js';
 import { checkGroups, inboxModel, openPlainStep } from './selectors.js';
 
-/** How many orbits the human may choose between (settings → 外観). */
+/** The most orbits the home screen has. How many are in use is not a setting: it follows the work (assignRings). */
 export const MAX_RINGS = 5;
-export const DEFAULT_RINGS = 3;
 
 const ws = (s) => [s.projectName, ...(s.extraProjectNames ?? [])].filter(Boolean).join('・');
 const work = (kind) => (s) => ({ key: `${kind}:${s.id}`, kind, sid: s.id, workspace: ws(s), title: s.taskTitle, s });
@@ -26,8 +24,8 @@ export function orbitEntries(state) {
 }
 
 /**
- * Everything on the arc, most pressing first. Each entry: { key, kind, sid, workspace, title, s?, item?, g?, news? }.
- *   kind  ask | waiting | steps | look | fix | candidate | problem | finished | report | news
+ * Everything on the arc, most pressing first, except that finished replies come last, oldest to newest. Each entry: { key, kind, sid, workspace, title, s?, item?, g? }.
+ *   kind  ask | waiting | steps | look | fix | candidate | problem | finished | report
  * (waiting: the agent waits for the human in a way it could not put as a request; it is otherwise still going)
  * `key` stays the same for as long as the thing waits, so its point keeps its place on the arc.
  */
@@ -41,32 +39,35 @@ export function arcEntries(state) {
     ...m.needsFix.map(work('fix')),
     ...m.candidates.map(work('candidate')),
     ...m.problems.map(work('problem')),
-    // A finished reply waits on the arc until it has been read; after that it is found in the rail like work that is going.
-    // A report (research: the reply is what was asked for) shows the reply's opening instead. Its key stays that of a
-    // finished reply, so the point keeps its place when the reply is told to be one.
-    ...m.finished.filter((s) => s.unread).map((s) => ({ ...work('finished')(s), kind: s.task?.kind === 'report' ? 'report' : 'finished' })),
   ];
-  const news = knowledgeNews(state);
-  if (news.count) out.push({ key: 'news', kind: 'news', sid: null, workspace: '', title: 'こだわり', news });
+  // A finished reply waits on the arc until it has been read; after that it is found in the rail like work that is going.
+  // A report (research: the reply is what was asked for) shows the reply's opening instead. Its key stays that of a
+  // finished reply, so the point keeps its place when the reply is told to be one.
+  // Finished replies are the right end of the arc, in the order they finished: the oldest on the left, the newest on the
+  // far right, so a reply that has just finished is added at the right.
+  const finishedAt = (s) => s.lifecycleSince ?? s.updatedAt ?? 0;
+  out.push(...m.finished.filter((s) => s.unread).sort((a, b) => finishedAt(a) - finishedAt(b))
+    .map((s) => ({ ...work('finished')(s), kind: s.task?.kind === 'report' ? 'report' : 'finished' })));
   return out;
 }
 
 /**
- * Which orbit each point goes on, 0 (innermost) .. rings-1. A point keeps the orbit it was given (`prev`, key → ring)
- * for as long as it circles; a new one goes on the orbit with the fewest points (the inner one on a tie). When the
- * number of orbits is lowered, points on orbits that are gone move in the same way.
+ * Which orbit each point goes on, 0 (innermost) .. MAX_RINGS-1. The number of orbits is not chosen by the human: it
+ * grows with the work. A point keeps the orbit it was given (`prev`, key → ring) for as long as it circles. A new point
+ * opens an orbit of its own (the innermost one no point is on) while fewer than MAX_RINGS are in use; once all of them
+ * are, it goes on one of them at random. `rand` () → [0, 1) is there so tests can fix the draw.
  */
-export function assignRings(prev, keys, rings) {
-  const n = Math.max(1, Math.min(MAX_RINGS, rings));
+export function assignRings(prev, keys, rand = Math.random) {
   const next = new Map();
-  const load = Array(n).fill(0);
+  const load = Array(MAX_RINGS).fill(0);
   for (const k of keys) {
     const r = prev.get(k);
-    if (r !== undefined && r < n) { next.set(k, r); load[r]++; }
+    if (r !== undefined && r >= 0 && r < MAX_RINGS) { next.set(k, r); load[r]++; }
   }
   for (const k of keys) {
     if (next.has(k)) continue;
-    const r = load.indexOf(Math.min(...load));
+    const empty = load.indexOf(0);
+    const r = empty >= 0 ? empty : Math.min(MAX_RINGS - 1, Math.floor(rand() * MAX_RINGS));
     next.set(k, r);
     load[r]++;
   }

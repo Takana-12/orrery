@@ -3,11 +3,11 @@
 // the agents' column. Used by new work, the side chats and the settings.
 import { defaultChoice, ensureModels, findModel, modelsOf, stillValid, usableAgents, withModel } from '../logic/ai.js';
 import { el, put } from './dom.js';
+import { effortGauge, effortWord } from './effort-gauge.js';
 import { icon } from './icons.js';
 import { menuItem, openMenu } from './menu.js';
-import { EFFORT, PROVIDER } from './vocabulary.js';
+import { PROVIDER } from './vocabulary.js';
 
-const effortWord = (e) => EFFORT[e] ?? e;
 const same = (a, b) => a.provider === b.provider && a.model === b.model && a.effort === b.effort;
 
 /**
@@ -94,7 +94,6 @@ export function aiPicker({ value, onChange, recall = (p) => defaultChoice(p), la
     menu = m;
     subFor = null;
     const levels = findModel(choice.provider, choice.model)?.efforts ?? [];
-    const at = levels.indexOf(choice.effort);
     // Only the subscriptions the human uses (設定 → 使うAI).
     const agents = usableAgents().map((p) => {
       const row = el('button', { type: 'button', class: 'menu-item ai-agent', role: 'menuitemradio', 'aria-checked': String(choice.provider === p), 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'data-agent': p,
@@ -118,10 +117,8 @@ export function aiPicker({ value, onChange, recall = (p) => defaultChoice(p), la
       el('div', { class: 'ai-col' }, agents),
       levels.length > 0 && [
         el('hr', {}),
-        el('div', { class: 'fx', role: 'radiogroup', 'aria-label': '思考量', title: `思考量（${modelWord(choice)}）`, onfocusin: closeSub }, icon('bolt', 's dim'),
-          el('div', { class: 'fx-bars' }, levels.map((l, i) => el('button', { type: 'button', role: 'radio', class: 'fx-bar' + (i <= at ? ' on' : ''), 'aria-checked': String(i === at), tabindex: i === at ? '0' : '-1', title: effortWord(l), 'aria-label': `思考量 ${effortWord(l)}`,
-            onclick: () => { commit({ ...choice, effort: l }); repaint('.fx-bar[aria-checked=true]'); } }))),
-          el('span', { class: 'fx-word' }, at >= 0 ? effortWord(levels[at]) : '')),
+        effortGauge({ levels, value: choice.effort, title: `思考量（${modelWord(choice)}）`, onFocus: closeSub,
+          onChange: (effort) => { commit({ ...choice, effort }); repaint('.fx-bar[aria-checked=true]'); } }),
       ],
     ];
   };

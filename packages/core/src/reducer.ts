@@ -6,7 +6,7 @@ import { defaultKnowledge } from './knowledge.ts';
 export function emptyState(): CoreState {
   return {
     generation: 0,
-    settings: { maxConcurrent: 8, minFreeMemoryMB: 0, confirmCommands: true, autoResumeOnLimit: true, preamble: '', sideChat: { provider: 'claude', model: 'sonnet', effort: 'low' }, knowledge: { capture: true, inject: true }, voice: { plannerAi: { provider: 'claude', model: 'haiku', effort: '' }, confirm: true } },
+    settings: { maxConcurrent: 8, minFreeMemoryMB: 0, confirmCommands: true, autoResumeOnLimit: true, preamble: '', sideChat: { provider: 'claude', model: 'sonnet', effort: 'low' }, knowledge: { capture: true, inject: true }, voice: { plannerAi: { provider: 'claude', model: 'haiku', effort: 'low' }, confirm: true } },
     projects: new Map(),
     tasks: new Map(),
     sessions: new Map(),

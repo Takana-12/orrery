@@ -64,7 +64,7 @@ async function verify() {
     await until(() => run('!!document.querySelector(".home")'));
 
     // Nothing new: the rail's button is plain.
-    assert.equal(await run('document.querySelector(".update-btn").classList.contains("has-new")'), false);
+    assert.equal(await run('document.querySelector(".foot-menu").classList.contains("has-new")'), false);
 
     // Settings: the row says when it was checked; "今すぐ確認" asks the updater, and the rail lights up by itself.
     await run('location.hash = "#/settings"');
@@ -72,13 +72,15 @@ async function verify() {
     const rowText = 'const r = [...document.querySelectorAll(".set-row")].find((x) => x.querySelector("b")?.textContent === "GitHub の新しい版"); r';
     await until(() => run(`(() => { ${rowText}; return !r.hidden && r.textContent.includes("最新です"); })()`), 'up to date');
     await run(`(() => { ${rowText}; [...r.querySelectorAll("button")].find((b) => b.textContent.includes("今すぐ確認")).click(); })()`);
-    await until(() => run('document.querySelector(".update-btn").classList.contains("has-new")'), 'the rail to show the new version');
+    await until(() => run('document.querySelector(".foot-menu").classList.contains("has-new")'), 'the rail to show the new version');
     assert.deepEqual(calls, ['check']);
-    assert.match(await run('document.querySelector(".update-btn").title'), /GitHub に新しい版があります：「v0\.5\.0 の更新を反映」ほか、2件の変更/);
+    assert.match(await run('document.querySelector(".foot-menu").title'), /GitHub に新しい版があります：「v0\.5\.0 の更新を反映」ほか、2件の変更/);
     await until(() => run(`(() => { ${rowText}; return r.textContent.includes("v0.5.0 の更新を反映"); })()`), 'the row to show the new version');
 
-    // The rail's button: the dialog says what will be brought in; confirming starts the update.
-    await run('document.querySelector(".update-btn").click()');
+    // The rail's menu → 更新: the dialog says what will be brought in; confirming starts the update.
+    await run('document.querySelector(".foot-menu").click()');
+    await until(() => run('!!document.querySelector(".foot-menu-list .update-item.has-new")'), 'the menu with the update entry');
+    await run('document.querySelector(".foot-menu-list .update-item").click()');
     await until(() => run('!!document.querySelector("dialog[open]")'), 'the update dialog');
     const dialog = await run('document.querySelector("dialog[open]").textContent');
     assert.match(dialog, /GitHub に新しい版があります/);

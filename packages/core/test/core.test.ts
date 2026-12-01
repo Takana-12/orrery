@@ -282,13 +282,13 @@ test('completion follows evidence: a finished turn is not a finished task', () =
 
 test('settings are clamped and survive a restart; tasks can be renamed', () => {
   const { core, store } = setup();
-  assert.deepEqual(core.setSettings({ maxConcurrent: 0 }), { maxConcurrent: 1, minFreeMemoryMB: 0, confirmCommands: true, autoResumeOnLimit: true, preamble: '', sideChat: { provider: 'claude', model: 'sonnet', effort: 'low' }, knowledge: { capture: true, inject: true }, voice: { plannerAi: { provider: 'claude', model: 'haiku', effort: '' }, confirm: true } });
+  assert.deepEqual(core.setSettings({ maxConcurrent: 0 }), { maxConcurrent: 1, minFreeMemoryMB: 0, confirmCommands: true, autoResumeOnLimit: true, preamble: '', sideChat: { provider: 'claude', model: 'sonnet', effort: 'low' }, knowledge: { capture: true, inject: true }, voice: { plannerAi: { provider: 'claude', model: 'haiku', effort: 'low' }, confirm: true } });
   core.setSettings({ maxConcurrent: 3, minFreeMemoryMB: 2048, confirmCommands: false, preamble: '日本語で答えて', sideChat: { provider: 'codex' as const, model: ' gpt-6-luna ', effort: 'low' } });
   const projectId = core.addProject('p', 'C:\\work\\s');
   const s = core.createSession({ projectId, provider: 'codex', title: 'first words of the prompt' });
   core.renameTask(s.id, '  ログイン画面の\n修正  ');
   const rebuilt = fold(store.readAll());
-  assert.deepEqual(rebuilt.settings, { maxConcurrent: 3, minFreeMemoryMB: 2048, confirmCommands: false, autoResumeOnLimit: true, preamble: '日本語で答えて', sideChat: { provider: 'codex', model: 'gpt-6-luna', effort: 'low' }, knowledge: { capture: true, inject: true }, voice: { plannerAi: { provider: 'claude', model: 'haiku', effort: '' }, confirm: true } });
+  assert.deepEqual(rebuilt.settings, { maxConcurrent: 3, minFreeMemoryMB: 2048, confirmCommands: false, autoResumeOnLimit: true, preamble: '日本語で答えて', sideChat: { provider: 'codex', model: 'gpt-6-luna', effort: 'low' }, knowledge: { capture: true, inject: true }, voice: { plannerAi: { provider: 'claude', model: 'haiku', effort: 'low' }, confirm: true } });
   assert.equal(rebuilt.tasks.get(s.taskId)!.title, 'ログイン画面の 修正');
 });
 

@@ -21,7 +21,8 @@ function server(answers = {}) {
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body ?? null;
     calls.push({ path, body });
     await sleep(5);
-    const [status, answer] = answers[path] ?? [200, path === '/api/voice/transcribe' ? { text: ' orreryのバグを直して、それとledgerにテストを足して ' } : path === '/api/voice/plan' ? PLAN : path === '/api/sessions' ? { sessionId: `s${calls.length}` } : { ok: true }];
+    const said = { text: ' orreryのバグを直して、それとledgerにテストを足して ' };
+    const [status, answer] = answers[path.split('?')[0]] ?? [200, path.startsWith('/api/voice/hear?') ? (path.endsWith('&end=1') ? said : {}) : path === '/api/voice/transcribe' ? { text: ' orreryのバグを直して、それとledgerにテストを足して ' } : path === '/api/voice/plan' ? PLAN : path === '/api/sessions' ? { sessionId: `s${calls.length}` } : { ok: true }];
     return new Response(JSON.stringify(answer), { status });
   };
   return calls;
@@ -414,6 +415,59 @@ test('the microphone opens the moment Space goes down: the start takes it, a sho
   await until(() => store.voice.live);
   assert.equal(m.opened, 1);
   cancelVoice();
+});
+
+/** A microphone that also hands over what it has heard a piece at a time (`take`), as the real one does. */
+function feedingMic() {
+  const m = mic();
+  const open = voiceIo.openMic;
+  voiceIo.openMic = async () => ({ ...(await open()), take: () => new Int16Array(4000) });
+  return m;
+}
+
+test('the recording is sent on while the human speaks; when they stop, only the last piece is left to send', async () => {
+  reset();
+  const calls = server();
+  feedingMic();
+  beginVoice('hold');
+  const id = calls.find((c) => c.path === '/api/voice/prepare').body.id;
+  assert.match(id, /^[\w-]{8,64}$/, 'the recording is named before a word is said, with what the plan will be asked with');
+  assert.deepEqual(Object.keys(calls[0].body), ['id', 'replyTo', 'lastProjectId', 'usual']);
+  await until(() => store.voice.live);
+  await until(() => calls.filter((c) => c.path === `/api/voice/hear?id=${id}`).length >= 2);
+  assert.ok(calls.filter((c) => c.path.startsWith('/api/voice/hear')).every((c) => c.body.length === 4000));
+  await endVoice();
+  assert.equal(calls.filter((c) => c.path === `/api/voice/hear?id=${id}&end=1`).length, 1);
+  assert.equal(calls.filter((c) => c.path === '/api/voice/transcribe').length, 0, 'nothing is sent twice');
+  assert.deepEqual([store.voice.phase, store.voice.text], ['review', 'orreryのバグを直して、それとledgerにテストを足して']);
+  const sent = calls.filter((c) => c.path.startsWith('/api/voice/hear')).length;
+  await sleep(600);
+  assert.equal(calls.filter((c) => c.path.startsWith('/api/voice/hear')).length, sent, 'nothing more is sent once the human has stopped');
+  cancelVoice();
+
+  // Pieces that do not get through: the whole recording is sent at the end, as before.
+  reset();
+  const broken = server({ '/api/voice/hear': [500, { error: 'no' }] });
+  feedingMic();
+  beginVoice('hold');
+  await until(() => store.voice.live);
+  await until(() => broken.some((c) => c.path.startsWith('/api/voice/hear')));
+  await endVoice();
+  assert.equal(broken.filter((c) => c.path.startsWith('/api/voice/hear')).length, 1, 'after one refusal no more pieces are sent');
+  assert.equal(broken.filter((c) => c.path === '/api/voice/transcribe').length, 1);
+  assert.equal(store.voice.phase, 'review');
+
+  // Cancelled while speaking: the pieces stop.
+  reset();
+  const stopped = server();
+  feedingMic();
+  beginVoice('toggle');
+  await until(() => store.voice.live);
+  cancelVoice();
+  await sleep(50);
+  const n = stopped.length;
+  await sleep(600);
+  assert.equal(stopped.length, n);
 });
 
 test('samples are sent as 16-bit integers, clipped', () => {

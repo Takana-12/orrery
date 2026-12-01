@@ -4,8 +4,8 @@
 import { api, upload } from './api.js';
 import { actEffect, answerEffect, loginEffect, manyEffect, messageEffect, projectAddEffect, projectEffect, projectRenameEffect, settingsEffect, stepEffect, stepRunEffect } from './optimistic.js';
 import { domainRemoveEffect, domainSetEffect, entryAddEffect, entryRemoveEffect, entryUpdateEffect, knowledgeSeenEffect, knowledgeSettingsEffect, tuneSendEffect } from './knowledge.js';
-import { scheduleRemoveEffect, scheduleRunEffect, scheduleSaveEffect, saveBody } from './schedules.js';
-import { UNCONFIRMED_MS } from './selectors.js';
+import { draftOf, missingOf, missingText, scheduleRemoveEffect, scheduleRunEffect, scheduleSaveEffect, saveBody } from './schedules.js';
+import { UNCONFIRMED_MS, openPlainStep } from './selectors.js';
 import { store } from './store.js';
 
 const titleOf = (sessionId) => store.server?.sessions.find((s) => s.id === sessionId)?.taskTitle ?? '作業';
@@ -462,8 +462,19 @@ export async function saveSchedule(draft) {
   return r;
 }
 
-/** Turn a schedule on or off from its row. */
+/**
+ * Turn a schedule on or off from its row. One that still lacks what it needs (a variable, the webhook) is not sent:
+ * its form opens at once with what to set, since the server would refuse it anyway. Answers { status, body }.
+ */
 export async function setScheduleEnabled(id, enabled) {
+  const sc = (store.state.schedules ?? []).find((x) => x.id === id);
+  const lack = enabled && sc ? missingText(missingOf(sc)) : '';
+  if (lack) {
+    store.scheduleDrafts.set(id, { ...draftOf(sc), enabled: true, error: `オンにする前に設定してください: ${lack}` });
+    store.scheduleOpen = id;
+    store.changed();
+    return { status: 400, body: { error: lack } };
+  }
   const r = await withEffect(scheduleSaveEffect({ id, enabled }), () => api('/api/schedules', { id, enabled }));
   if (r.status !== 200) store.notice(`スケジュールを${enabled ? 'オン' : 'オフ'}にできませんでした: ${r.body.error || r.status}`);
   return r;
@@ -495,12 +506,24 @@ export const env = {
 };
 
 /**
+ * Tick every ordinary step of a work still open (not its things to look at, nor the action those need: those are the
+ * project's checklist, a point of their own). Only this list is done: the work's other points stay. Should these have
+ * been its last steps, the work is done (the chat is not put away), as when they are ticked one by one.
+ */
+export async function finishSteps(sess) {
+  const open = (sess.task?.humanSteps ?? []).map((st, i) => (openPlainStep(st) ? i : -1)).filter((i) => i >= 0);
+  for (const i of open) if ((await setStep(sess.id, i, true)).status !== 200) break;
+}
+
+/**
  * Tick every open check of a group. One work at a time, in its own order, so a work's last tick (which finishes it)
  * really is its last request.
  */
 export async function finishChecks(works) {
   for (const w of works) {
-    for (const i of w.items) {
+    // The action that brings the change in is ticked too: left open, it would keep the work from ever being done, with
+    // no point left on the arc to tick it from.
+    for (const i of [...(w.preps ?? []), ...w.items]) {
       if (i.step.done) continue;
       const r = await setStep(w.session.id, i.index, true);
       if (r.status !== 200) break;

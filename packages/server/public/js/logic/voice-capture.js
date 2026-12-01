@@ -35,6 +35,8 @@ export const micGranted = () => granted;
 /**
  * Open the microphone and start keeping what it hears. Resolves once it is really listening with
  *   level()   how loud it is right now, 0..1 (for the picture on screen)
+ *   take()    what was heard since the last take(), as an Int16Array (sent on while the human still speaks; works
+ *             once more after stop(), for the last of it)
  *   stop()    stop and give back { pcm: Int16Array, seconds, peak }
  *   cancel()  stop and throw away
  * The device and the audio thread are made ready side by side: what is said is kept from as early as possible.
@@ -62,6 +64,7 @@ export async function openMic() {
     let length = 0;
     let level = 0;
     let peak = 0;
+    let taken = 0;
     tap.port.onmessage = (e) => {
       const f = e.data;
       chunks.push(f);
@@ -83,6 +86,11 @@ export async function openMic() {
     };
     return {
       level: () => level,
+      take() {
+        const fresh = chunks.slice(taken);
+        taken = chunks.length;
+        return toPcm16(fresh, fresh.reduce((n, c) => n + c.length, 0));
+      },
       stop() {
         end();
         return { pcm: toPcm16(chunks, length), seconds: length / VOICE_RATE, peak };

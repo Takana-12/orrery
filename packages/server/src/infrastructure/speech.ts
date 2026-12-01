@@ -4,6 +4,7 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -37,8 +38,9 @@ export interface SpeechModel {
 }
 
 /**
- * SenseVoice Small (FunAudioLLM), 8-bit: 230 MB, about 0.5 s for 10 s of speech on a laptop CPU. It picks one language
- * for the whole recording: English said inside a Japanese sentence comes out as katakana ("プランビー") or is dropped.
+ * SenseVoice Small (FunAudioLLM), 8-bit: 230 MB, about 0.3 s for a sentence on a laptop CPU, so what is left to read
+ * when the human stops speaking is read at once. It picks one language for each stretch between pauses: English said
+ * inside a Japanese sentence comes out as katakana ("プランビー") or is dropped; the planner puts katakana back.
  */
 export const SENSE_VOICE: SpeechModel = {
   id: 'sense-voice-small',
@@ -51,13 +53,14 @@ export const SENSE_VOICE: SpeechModel = {
   ],
   config: (dir) => ({ senseVoice: { model: join(dir, 'model.int8.onnx'), language: 'auto', useInverseTextNormalization: 1 }, tokens: join(dir, 'tokens.txt') }),
   maxSeconds: 25,
-  note: '速くて軽い。日本語に混ざった英語はカタカナになるか、抜け落ちやすい',
+  note: '速い（話し終えてすぐ読み終わる）。日本語に混ざった英語はカタカナになるか、抜け落ちやすい',
 };
 
 /**
- * Whisper large-v3 turbo (OpenAI), 8-bit: 1 GB, about 2-3 s for 10 s of speech on a laptop CPU (the encoder reads a
- * 30 s window whatever the length). English inside Japanese stays English ("プランB", "branchをmerge"), and English
- * alone is English. The language is detected, not fixed: told "Japanese", it turns English speech into nonsense.
+ * Whisper large-v3 turbo (OpenAI), 8-bit: 1 GB, never under 2.5 s a reading on a laptop CPU and about half the length
+ * of what it reads: what was said up to the last pause is read while the human speaks, but the last stretch is waited
+ * for. English inside Japanese stays English ("プランB", "branchをmerge"), and English alone is English. The language
+ * is detected, not fixed: told "Japanese", it turns English speech into nonsense.
  */
 export const WHISPER_TURBO: SpeechModel = {
   id: 'whisper-turbo',
@@ -74,12 +77,18 @@ export const WHISPER_TURBO: SpeechModel = {
   // Japanese is about one token a character: the default (6 a second) cuts quick speech short. A loop that runs on to
   // the limit is cut back by tidyTranscript.
   streamOptions: { max_tokens_per_second: '20' },
-  note: '日本語に英語が混ざっても英語のまま書ける。少し遅い（10秒の発話で2〜3秒）',
+  note: '日本語に英語が混ざっても英語のまま書ける。遅い（話し終えてから数秒かかる）',
 };
 
 /** The recognisers that can be chosen in settings, the default first. */
-export const SPEECH_MODELS: readonly SpeechModel[] = [WHISPER_TURBO, SENSE_VOICE];
-export const DEFAULT_SPEECH_MODEL = WHISPER_TURBO.id;
+export const SPEECH_MODELS: readonly SpeechModel[] = [SENSE_VOICE, WHISPER_TURBO];
+export const DEFAULT_SPEECH_MODEL = SENSE_VOICE.id;
+
+/**
+ * How many threads a reading gets: the cores that are really there (half of what is reported, where each core shows
+ * as two), up to eight. Measured with Whisper on 8 cores / 16 threads: 4 -> 3.9 s, 8 -> 2.7 s, 16 -> 4.5 s.
+ */
+const SPEECH_THREADS = Math.max(2, Math.min(8, Math.floor(availableParallelism() / 2)));
 
 export interface SpeechStatus {
   /** Which recogniser (SpeechModel.id). */
@@ -124,6 +133,16 @@ export function tidyTranscript(text: string): string {
     .replace(/\s+/g, ' ')
     .trim());
   return PHANTOMS.test(t) ? '' : t;
+}
+
+/** Stretches read one after another, as one text: Japanese runs on, anything else gets a space between. */
+export function joinTranscripts(parts: string[]): string {
+  let out = '';
+  for (const p of parts) {
+    if (!p) continue;
+    out += out && !new RegExp(`[${CJK}]$`).test(out) ? ` ${p}` : p;
+  }
+  return out;
 }
 
 /**
@@ -289,7 +308,7 @@ export class SherpaSpeech implements Speech {
       const sherpa = createRequire(import.meta.url)('sherpa-onnx-node');
       return sherpa.OfflineRecognizer.createAsync({
         featConfig: { sampleRate: SPEECH_SAMPLE_RATE, featureDim: 80 },
-        modelConfig: { ...this.model.config(this.dir), numThreads: 4, provider: 'cpu', debug: 0 },
+        modelConfig: { ...this.model.config(this.dir), numThreads: SPEECH_THREADS, provider: 'cpu', debug: 0 },
       });
     })();
     this.recognizer.catch(() => { this.recognizer = null; });
@@ -330,7 +349,7 @@ export class SherpaSpeech implements Speech {
         if (text) parts.push(text);
       }
       this.touch();
-      return parts.join(new RegExp(`[${CJK}]$`).test(parts[0] ?? '') ? '' : ' ');
+      return joinTranscripts(parts);
     };
     const next = this.chain.then(run, run);
     this.chain = next.catch(() => {});

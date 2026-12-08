@@ -31,10 +31,17 @@ export function busyWhile(node, work) {
 export function autoGrow(t) {
   if (!t.isConnected) return;
   const max = parseFloat(getComputedStyle(t).maxHeight) || Infinity;
+  // Measuring collapses the box for a moment, which clamps every scrolling ancestor (a dialog, the page) back up.
+  // Keep where the writer was looking: remember those scroll positions and put them back after the new height is set.
+  const kept = [];
+  for (let n = t.parentElement; n; n = n.parentElement) if (n.scrollTop) kept.push([n, n.scrollTop]);
+  const own = t.scrollTop;
   t.style.height = 'auto';
   const h = t.scrollHeight + t.offsetHeight - t.clientHeight;
   t.style.height = `${Math.min(h, max)}px`;
   t.style.overflowY = h > max ? 'auto' : 'hidden';
+  for (const [n, top] of kept) n.scrollTop = top;
+  t.scrollTop = own;
 }
 // A width change re-wraps the text, so the height is measured again (height changes alone are ignored: we cause those).
 // Resize after delivery, on the next frame: changing layout inside ResizeObserver can leave notifications undelivered.

@@ -19,7 +19,7 @@ export const store = {
   effects: [],
   /** Per-start API token. */
   token: '',
-  /** itemId -> { [questionId]: { picked:Set, free:string } } */
+  /** itemId -> { [questionId]: { picked:Set, free:string, useFree:boolean } } (useFree: the written answer is the chosen one) */
   drafts: new Map(),
   /** itemId -> deny message draft */
   notes: new Map(),
@@ -48,11 +48,10 @@ export const store = {
   lastOpenIds: [],
   /** New work just sent: shown in the rail at once, before the control room has answered. */
   sending: [],
-  /** What is being written on the new-work screen, kept while other screens are open. `planMode` belongs to this one
-   *  request only: off by default, cleared once it is sent or another workspace is chosen, never saved anywhere.
+  /** What is being written on the new-work screen, kept while other screens are open.
    *  `fill`: words to put into the box the next time it is drawn (what was said by voice, to be corrected by hand). */
   // workspaces: the ones ticked in the box (main first), kept while another screen is open; null = not touched yet.
-  newDraft: { prompt: '', error: '', sent: null, planMode: false, fill: null, workspaces: null },
+  newDraft: { prompt: '', error: '', sent: null, fill: null, workspaces: null },
   /** Voice input, the layer above the screens (see voice.js for the phases). */
   voice: { phase: 'off', mode: 'hold', live: false, text: '', tasks: [], error: '', replyTo: '' },
   /** Last plan-limit reading per service (from /api/usage), shared by the rail's batteries and the usage screen. */

@@ -5,7 +5,7 @@
 // Layout: the conversation fills the screen, the box sits at the bottom with send at its right end (Ctrl+Enter).
 import { sendKnowledgeTune, setKnowledgeSettings } from '../../logic/actions.js';
 import { tuneModel } from '../../logic/knowledge.js';
-import { SEND_KEYS } from '../../logic/platform.js';
+import { isSendKey, sendKeys } from '../../logic/send-key.js';
 import { store } from '../../logic/store.js';
 import { aiPicker } from '../ai-picker.js';
 import { $, el, sync } from '../dom.js';
@@ -38,7 +38,7 @@ export function knowledgeTuneView() {
   const body = el('div', { class: 'kt-body' }, empty, log, typing);
   const max = tuneModel(store.state).max;
   const text = el('textarea', { rows: '3', 'aria-label': 'こだわりにしたいこと', maxlength: String(max) });
-  const sendBtn = el('button', { type: 'button', class: 'primary ib', title: `送る (${SEND_KEYS})`, 'aria-label': '送る' }, icon('send'));
+  const sendBtn = el('button', { type: 'button', class: 'primary ib', title: `送る (${sendKeys()})`, 'aria-label': '送る' }, icon('send'));
   const send = async () => {
     const said = text.value.trim();
     if (!said) return text.focus();
@@ -51,7 +51,7 @@ export function knowledgeTuneView() {
   };
   sendBtn.addEventListener('click', send);
   text.addEventListener('keydown', (e) => {
-    if (e.key !== 'Enter' || e.isComposing || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+    if (!isSendKey(e)) return;
     e.preventDefault();
     send();
   });

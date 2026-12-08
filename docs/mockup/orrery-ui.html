@@ -1307,7 +1307,7 @@ const reportCommand = (sessionId, command, exitCode, output) =>
 
 /**
  * Start a piece of work. It shows in the rail at once (store.sending); the server is asked afterwards.
- * `draft`: { text, suffix, provider, model, effort, approvalMode, planMode, codexPolicy, projectId, folder, projectName }.
+ * `draft`: { text, suffix, provider, model, effort, approvalMode, codexPolicy, projectId, folder, projectName }.
  * `hooks` let the screen follow along without this function knowing about it:
  *   onQueued()            the work is in the rail: clear the input
  *   afterQueued()         the screen has been redrawn
@@ -1315,7 +1315,7 @@ const reportCommand = (sessionId, command, exitCode, output) =>
  *   onFail(message, text) it could not be sent: put the words back
  */
 async function startWork(draft, hooks = {}) {
-  const body = { provider: draft.provider, prompt: draft.text + draft.suffix, checkCommand: null, autoFix: false, model: draft.model || null, effort: draft.effort || null, approvalMode: draft.approvalMode, planMode: draft.planMode };
+  const body = { provider: draft.provider, prompt: draft.text + draft.suffix, checkCommand: null, autoFix: false, model: draft.model || null, effort: draft.effort || null, approvalMode: draft.approvalMode };
   if (draft.provider === 'codex' && draft.codexPolicy && draft.approvalMode !== 'auto') body.codex = { approvalPolicy: draft.codexPolicy };
   const entry = { title: draft.text.trim().replace(/\s+/g, ' ').slice(0, 40), provider: draft.provider, projectName: draft.projectName, sessionId: null, error: null };
   store.sending.push(entry);
@@ -2476,8 +2476,6 @@ function newView() {
     ic: 'eye', label: '確認するタイミング（Codex）', value: '',
     options: [{ value: '', label: 'Codexの設定どおり', short: '既定' }, { value: 'untrusted', label: 'コマンドを毎回確認する', short: '毎回' }, { value: 'on-request', label: '必要なときだけ確認する', short: '必要時' }],
   });
-  const plan = el('button', { type: 'button', class: 'chip', 'aria-pressed': 'false', title: '先に計画を出させて、承認してから実装させる', 'aria-label': '先に計画を出させる' }, icon('plan', 's'));
-  plan.addEventListener('click', () => plan.setAttribute('aria-pressed', String(plan.getAttribute('aria-pressed') !== 'true')));
 
   const syncForm = () => {
     const prov = provider.get();
@@ -2502,7 +2500,7 @@ function newView() {
   const card = el('div', { class: 'composer' });
   const att = attachments('new', prompt, card, (m) => { err.textContent = m; });
   card.append(folderWrap, prompt,
-    el('div', { class: 'bar one-line' }, att.button, project.node, envLink, provider.node, modelBtn, approval.node, policy.node, plan, el('span', { class: 'grow' }), start));
+    el('div', { class: 'bar one-line' }, att.button, project.node, envLink, provider.node, modelBtn, approval.node, policy.node, el('span', { class: 'grow' }), start));
   const form = el('form', { class: 'new' }, authSlot, err, sentNote, el('div', { class: 'above-box' }, att.tray, limitsRow), card);
   prompt.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); form.requestSubmit(); } });
   // Sending shows at once: the box empties, the work appears in the rail as "送信中", and this screen stays ready for
@@ -2521,14 +2519,13 @@ function newView() {
       model: choice.model,
       effort: choice.effort,
       approvalMode: approval.get(),
-      planMode: plan.getAttribute('aria-pressed') === 'true',
       codexPolicy: policy.get(),
       projectId: project.get(),
       folder: folder.value.trim(),
       projectName: store.state.projects.find((x) => x.id === project.get())?.name ?? folder.value.trim().split(/[\\/]/).filter(Boolean).pop() ?? '',
     }, {
       // Shown in the rail from this instant: empty the box and stay ready for the next request.
-      onQueued: () => { prompt.value = ''; autoGrow(prompt); att.clear(); plan.setAttribute('aria-pressed', 'false'); },
+      onQueued: () => { prompt.value = ''; autoGrow(prompt); att.clear(); },
       afterQueued: () => prompt.focus(),
       onProject: (projectId) => remember('crProject', projectId),
       onFail: (message, text) => {

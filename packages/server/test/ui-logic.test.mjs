@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { store } from '../public/js/logic/store.js';
 import { composerChoice, ensureModels, sessionEfforts } from '../public/js/logic/ai.js';
-import { act, startWork, addProjectFromFolder, renameProject, runStep, sendAnswer, sendMessage, setProjectApproval, setProjectDescription, setProjectPreamble, setProjectWorktree, setStep, shutdownApp, startAppUpdate, checkAppUpdate } from '../public/js/logic/actions.js';
+import { act, collectAnswers, startWork, addProjectFromFolder, renameProject, runStep, sendAnswer, sendMessage, setProjectApproval, setProjectDescription, setProjectPreamble, setProjectWorktree, setStep, shutdownApp, startAppUpdate, checkAppUpdate } from '../public/js/logic/actions.js';
 import { fullStamp, leftTone, stamp } from '../public/js/logic/format.js';
 import { ARCHIVE_FOLD, advanceAccordion, archiveModel, busyCount, checkGroups, inInbox, inboxModel, inboxStepIndexes, isOpen, limitsModel, newVersionText, railModel, sessionModel, workStepsModel } from '../public/js/logic/selectors.js';
 import { parseRoute, routeKey } from '../public/js/logic/route.js';
@@ -807,14 +807,14 @@ test('new work in several workspaces: folders not yet registered are registered 
     return new Response(JSON.stringify({ ok: true, ...answer }), { status: 200 });
   };
   let where = null;
-  await startWork({ text: 'つなげて', suffix: '', provider: 'claude', model: '', effort: '', approvalMode: 'auto', planMode: false, workspaces: ['p1', 'path:C:\new', 'p2', 'p1'], projectName: 'A・new・B' }, { keepDraft: true, onProject: (id, extra) => { where = [id, extra]; } });
+  await startWork({ text: 'つなげて', suffix: '', provider: 'claude', model: '', effort: '', approvalMode: 'auto', workspaces: ['p1', 'path:C:\new', 'p2', 'p1'], projectName: 'A・new・B' }, { keepDraft: true, onProject: (id, extra) => { where = [id, extra]; } });
   assert.deepEqual(calls.map((c) => c.url.replace(/^.*\/api/, '/api')), ['/api/projects', '/api/sessions']);
   assert.equal(calls[0].body.path, 'C:\new');
   assert.equal(calls[1].body.projectId, 'p1');
   assert.deepEqual(calls[1].body.extraProjectIds, ['p-new', 'p2'], 'each once, in the order ticked');
   assert.deepEqual(where, ['p1', ['p-new', 'p2']]);
   calls.length = 0;
-  await startWork({ text: 'ひとつ', suffix: '', provider: 'claude', model: '', effort: '', approvalMode: 'auto', planMode: false, projectId: 'p1', folder: '', projectName: 'A' }, { keepDraft: true });
+  await startWork({ text: 'ひとつ', suffix: '', provider: 'claude', model: '', effort: '', approvalMode: 'auto', projectId: 'p1', folder: '', projectName: 'A' }, { keepDraft: true });
   assert.equal(calls[0].body.projectId, 'p1');
   assert.equal('extraProjectIds' in calls[0].body, false, 'one workspace sends what it always did');
   store.sending.length = 0;
@@ -963,4 +963,20 @@ test('home: each new piece of work opens its own orbit up to five, then joins on
   assert.equal(rings.get('i'), 2);
   // never more than five orbits, even if the draw says 1
   assert.equal(assignRings(rings, [...rings.keys(), 'j'], () => 1).get('j'), 4);
+});
+
+test('the written answer is a choice: it goes only while chosen, and a choice made after it wins', () => {
+  const q = (id, o = {}) => ({ id, text: id, options: [{ label: 'A' }, { label: 'B' }], multiSelect: false, allowFreeText: true, optional: false, ...o });
+  const it = { id: 'qa', questions: [q('one'), q('many', { multiSelect: true }), q('open', { options: [] })] };
+  const draft = (one, many, open) => store.drafts.set('qa', { one, many, open });
+  // Picked A, then wrote something: the written answer is the chosen one.
+  draft({ picked: new Set(), free: '別案', useFree: true }, { picked: new Set(['A']), free: '追加', useFree: true }, { picked: new Set(), free: ' 自由 ' });
+  assert.deepEqual(collectAnswers(it).answers, { one: ['別案'], many: ['A', '追加'], open: ['自由'] });
+  // Then picked B: B goes, though the box still holds the text.
+  draft({ picked: new Set(['B']), free: '別案', useFree: false }, { picked: new Set(['A']), free: '追加', useFree: false }, { picked: new Set(), free: 'x' });
+  assert.deepEqual(collectAnswers(it).answers, { one: ['B'], many: ['A'], open: ['x'] });
+  // Chosen but empty is no answer.
+  draft({ picked: new Set(), free: '  ', useFree: true }, { picked: new Set(['A']), free: '', useFree: false }, { picked: new Set(), free: 'x' });
+  assert.equal(collectAnswers(it).missing, true);
+  store.drafts.delete('qa');
 });

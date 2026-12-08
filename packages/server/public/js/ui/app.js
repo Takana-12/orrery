@@ -1,6 +1,7 @@
 // The render loop: rail + the screen the address asks for, redrawn whenever the store says something changed.
 // Also what belongs to the page as a whole: notifications and the keyboard.
 import { openChat } from '../logic/chats.js';
+import { isSendKey } from '../logic/send-key.js';
 import { routeKey } from '../logic/route.js';
 import { neighbour } from '../logic/selectors.js';
 import { store } from '../logic/store.js';
@@ -83,7 +84,7 @@ function notify() {
     notified.add(i.id);
     if (firstPaint || document.visibilityState === 'visible' || !('Notification' in window) || Notification.permission !== 'granted') continue;
     const note = new Notification(`${kindOf(i).word}: ${i.taskTitle}`, { body: i.summary.slice(0, 140), tag: i.id });
-    note.onclick = () => { window.focus(); go('#/'); };
+    note.onclick = () => { window.focus(); go(i.sessionId ? `#/s/${i.sessionId}` : '#/'); };
   }
   firstPaint = false;
 }
@@ -122,7 +123,8 @@ function onKey(e) {
   }
   const cards = [...document.querySelectorAll('[data-item]')];
   const current = a?.closest?.('[data-item]');
-  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && current) return void current.querySelector('[data-submit]')?.click();
+  // Answers go with Ctrl+Enter from anywhere on the card; with sending set to Enter, also with Enter in an answer's text box.
+  if (current && isSendKey(e) && (e.ctrlKey || e.metaKey || (typing && a.closest('.qblock')))) { e.preventDefault(); return void current.querySelector('[data-submit]')?.click(); }
   if (e.key === 'Enter' && !typing && current === a && current?.dataset.collapsed) { e.preventDefault(); return void current.querySelector('.tg')?.click(); }
   if (typing || e.ctrlKey || e.altKey || e.metaKey) return;
   // n opens the home screen from anywhere with the cursor already in the new-work box (as a short Space press does,

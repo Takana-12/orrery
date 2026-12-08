@@ -1,6 +1,6 @@
 import { loadRaw, sendAnswer, submitAnswers } from '../logic/actions.js';
 import { ago } from '../logic/format.js';
-import { SEND_KEYS } from '../logic/platform.js';
+import { sendKeys } from '../logic/send-key.js';
 import { leadInText } from '../logic/text.js';
 import { toggleTicket } from '../logic/selectors.js';
 import { store } from '../logic/store.js';
@@ -16,15 +16,22 @@ function questionBody(item, { leadIn = true } = {}) {
   const locked = item.status !== 'pending';
   let n = 0;
   const blocks = item.questions.map((q, qi) => {
-    const d = draft[q.id] ?? (draft[q.id] = { picked: new Set(), free: '' });
+    const d = draft[q.id] ?? (draft[q.id] = { picked: new Set(), free: '', useFree: false });
+    const type = q.multiSelect ? 'checkbox' : 'radio';
+    const name = `${item.id}-${qi}`;
+    const pickFree = (on) => {
+      d.useFree = on;
+      if (on && !q.multiSelect) d.picked.clear();
+    };
     return el('div', { class: 'qblock' },
       el('div', { class: 'ask' }, q.text, q.optional && el('span', { class: 'opt-mark' }, '任意')),
       q.options.map((o) => {
         const key = ++n;
-        const input = el('input', { type: q.multiSelect ? 'checkbox' : 'radio', name: `${item.id}-${qi}`, disabled: locked, 'data-key': key <= 9 ? key : null });
+        const input = el('input', { type, name, disabled: locked, 'data-key': key <= 9 ? key : null });
         input.checked = d.picked.has(o.label);
         input.addEventListener('change', () => {
-          if (!q.multiSelect) d.picked.clear();
+          // Choosing an option takes the place of the written answer, which stays in its box to be chosen again.
+          if (!q.multiSelect) { d.picked.clear(); d.useFree = false; }
           if (input.checked) d.picked.add(o.label);
           else d.picked.delete(o.label);
         });
@@ -32,9 +39,28 @@ function questionBody(item, { leadIn = true } = {}) {
       }),
       q.multiSelect && el('div', { class: 'note' }, '複数選べます'),
       q.allowFreeText && (() => {
-        const t = el('input', { type: q.isSecret ? 'password' : 'text', placeholder: q.options.length ? 'ほかの答えを入力（入力した内容が優先されます）' : '答えを入力', value: d.free, disabled: locked, autocomplete: 'off', 'aria-label': `${q.text} の自由入力` });
-        t.addEventListener('input', () => { d.free = t.value; });
-        return t;
+        const t = el('input', { type: q.isSecret ? 'password' : 'text', placeholder: q.options.length ? 'ほかの答えを入力' : '答えを入力', value: d.free, disabled: locked, autocomplete: 'off', 'aria-label': `${q.text} の自由入力` });
+        // Without options the box is the only answer: nothing to choose between.
+        if (!q.options.length) {
+          t.addEventListener('input', () => { d.free = t.value; });
+          return t;
+        }
+        // The written answer is one of the choices: its own button at the left, chosen as soon as something is typed.
+        const key = ++n;
+        const box = el('input', { type, name, disabled: locked, 'data-key': key <= 9 ? key : null, 'aria-label': 'ほかの答えを選ぶ' });
+        box.checked = !!d.useFree;
+        box.addEventListener('change', () => {
+          pickFree(box.checked);
+          if (box.checked) t.focus();
+        });
+        t.addEventListener('input', () => {
+          d.free = t.value;
+          const on = !!t.value.trim();
+          if (on === box.checked) return;
+          box.checked = on; // a radio checked here unchecks the others of its group
+          pickFree(on);
+        });
+        return el('label', { class: 'choice free' }, box, t, key <= 9 && el('kbd', {}, String(key)));
       })());
   });
   const submit = () => submitAnswers(item);
@@ -50,7 +76,7 @@ function questionBody(item, { leadIn = true } = {}) {
     el('div', { class: 'acts' },
       item.allowDecline && el('button', { class: 'danger', disabled: locked, onclick: () => sendAnswer(item, { kind: 'decline' }) }, icon('x', 's'), '答えない'),
       el('span', { class: 'grow' }),
-      el('kbd', { class: 'hint', title: `${SEND_KEYS}で送信` }, SEND_KEYS),
+      el('kbd', { class: 'hint', title: `${sendKeys()}で送信` }, sendKeys()),
       el('button', { class: 'primary', onclick: submit, disabled: locked, 'data-submit': true }, icon('send', 's'), '回答を送る')),
   ];
 }

@@ -54,7 +54,7 @@ function reset({ confirm = true } = {}) {
   store.outbox.clear();
   store.composerDrafts.clear();
   store.composerFill.clear();
-  store.newDraft = { prompt: '', error: '', sent: null, planMode: false, fill: null };
+  store.newDraft = { prompt: '', error: '', sent: null, fill: null };
   store.receive({
     sessions: structuredClone(SESSIONS), items: [], counts: {},
     settings: { maxConcurrent: 3, minFreeMemoryMB: 0, voice: { plannerAi: { provider: 'claude', model: 'haiku', effort: '' }, confirm } },

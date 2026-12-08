@@ -5,12 +5,13 @@
 // is left there: its own sphere, what was heard, and the work it became.
 // Opened by holding Space (a short press, released sooner, keeps its old meaning) or by the microphone chip of the new-work box or of a
 // piece of work's reply box. Opened on a piece of work's screen, what is said is a reply to it.
+import { isSendKey } from '../logic/send-key.js';
 import { store } from '../logic/store.js';
 import { beginVoice, cancelVoice, confirmVoice, coolVoice, dropVoiceTask, endVoice, setVoicePrompt, setVoiceTask, voiceLevel, voiceReplyTargets, voiceToBox, warmVoice } from '../logic/voice.js';
 import { aiPicker } from './ai-picker.js';
 import { $, el, put, sync } from './dom.js';
 import { icon } from './icons.js';
-import { multiPicker, picker } from './menu.js';
+import { menuAnchor, multiPicker, picker } from './menu.js';
 import { go, route } from './shell.js';
 import { wordFor } from './vocabulary.js';
 import { voiceOrb } from './voice-orb.js';
@@ -92,10 +93,11 @@ export function voiceKey(e, typing) {
   }
   // Open: the keyboard belongs to the layer, nothing reaches the screens under it.
   // Rewriting a planned request in place: keys are typing. Enter (or Esc) ends the rewrite and gives the keyboard
-  // back to the layer, so the next Enter sends; Shift+Enter is a new line, Ctrl+Enter sends at once.
+  // back to the layer, so the next Enter sends; Shift+Enter is a new line, the send key (Ctrl+Enter, or Enter when
+  // sending is set to it: logic/send-key.js) sends at once.
   if (e.target?.matches?.('#voice .vt-prompt')) {
     if (e.isComposing || e.keyCode === 229) return true;
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); confirmVoice(); }
+    if (isSendKey(e)) { e.preventDefault(); confirmVoice(); }
     else if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Escape') { e.preventDefault(); $('voice').focus({ preventScroll: true }); }
     return true;
   }
@@ -153,11 +155,13 @@ export function mountVoice() {
   window.addEventListener('blur', voiceBlur);
   // A click on the rail while the layer is open does what it always does; then the keyboard goes back to the layer, so
   // Enter still sends and Space held still speaks (unless the click put the focus somewhere of its own, a dialog).
-  $('rail').addEventListener('click', () => {
-    if (store.voice.phase === 'off') return;
+  // The rail's foot is a menu, and a menu sits in <body>: a pick there counts as a click on the rail too.
+  const inRail = (node) => !!menuAnchor(node)?.closest?.('#rail');
+  document.addEventListener('click', (e) => {
+    if (store.voice.phase === 'off' || !inRail(e.target)) return;
     setTimeout(() => {
       const a = document.activeElement;
-      if (store.voice.phase !== 'off' && (!a || a === document.body || a.closest('#rail'))) $('voice').focus({ preventScroll: true });
+      if (store.voice.phase !== 'off' && (!a || a === document.body || inRail(a))) $('voice').focus({ preventScroll: true });
     });
   });
 }

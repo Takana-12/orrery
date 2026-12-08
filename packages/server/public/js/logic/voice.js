@@ -296,7 +296,7 @@ export function confirmVoice() {
     const others = (t.extraProjectIds ?? []).filter((id) => id !== t.projectId && store.state.projects.some((p) => p.id === id));
     const names = [project.name, ...others.map((id) => store.state.projects.find((p) => p.id === id).name)];
     // No `worktree`: left out, the workspace's own setting decides (Sessions.start).
-    void startWork({ text: t.prompt, suffix: '', provider: t.provider, model: t.model, effort: t.effort, approvalMode: approvalFor(project, t.provider), planMode: false, codexPolicy: '', workspaces: [t.projectId, ...others], projectName: names.join('・') }, {
+    void startWork({ text: t.prompt, suffix: '', provider: t.provider, model: t.model, effort: t.effort, approvalMode: approvalFor(project, t.provider), codexPolicy: '', workspaces: [t.projectId, ...others], projectName: names.join('・') }, {
       keepDraft: true,
       onFail: (message) => store.notice(`「${title}」を始められませんでした: ${message}`),
     });

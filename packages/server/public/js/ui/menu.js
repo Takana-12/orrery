@@ -4,6 +4,9 @@ import { icon } from './icons.js';
 
 const menus = new WeakMap();
 
+/** The control a node inside an open menu belongs to; a node outside any menu is returned as it is. */
+export const menuAnchor = (node) => node?.closest?.('.menu')?.anchor ?? node;
+
 /**
  * fill({ close, repaint, menu }) returns the menu's children. repaint(selector) rebuilds it and focuses the match.
  * `cls`: extra classes for the menu itself. With `align-end` among them, the menu lines up with the control's right edge.
@@ -18,6 +21,7 @@ export function openMenu(anchor, fill, label, cls = '') {
   if (performance.now() - (anchor._closedAt ?? 0) < 200) return; // the click that just dismissed it
   const m = el('div', { class: `menu ${cls}`.trim(), popover: 'auto', role: 'menu', 'aria-label': label });
   menus.set(anchor, m);
+  m.anchor = anchor; // the menu lives in <body>; this says where it was opened from (menuAnchor)
   const close = () => { if (m.isConnected) m.hidePopover(); };
   const repaint = (focus) => { put(m, fill({ close, repaint, menu: m })); if (focus) m.querySelector(focus)?.focus(); };
   m.addEventListener('toggle', (e) => {
@@ -35,7 +39,7 @@ export function openMenu(anchor, fill, label, cls = '') {
   m.addEventListener('keydown', (e) => {
     e.stopPropagation(); // the page's own shortcuts (n, i, Tab, Escape) must not fire from inside a menu
     const a = document.activeElement;
-    const stops = [...m.querySelectorAll('.menu-item:not(:disabled), .fx-bar[tabindex="0"]')];
+    const stops = [...m.querySelectorAll('.menu-item:not(:disabled), .fx-bar[tabindex="0"]')].filter((item) => !item.closest('[inert]'));
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       stops[(stops.indexOf(a) + (e.key === 'ArrowDown' ? 1 : -1) + stops.length) % stops.length]?.focus();
       e.preventDefault();
@@ -103,7 +107,7 @@ export function picker({ ic, label, options, value, onChange, iconOnly = false }
  * they close the menu, and `adding` says Ctrl or Shift was held. Returns { node, get, set(values, options?) }. `get()`
  * keeps the order things were ticked in.
  */
-export function multiPicker({ ic, label, options, value, onChange, actions = [], empty = '' }) {
+export function multiPicker({ ic, label, options, value, onChange, actions = [], empty = '', menuClass = '' }) {
   let opts = options;
   let vals = [...value];
   const v = el('span', { class: 'v' });
@@ -135,7 +139,7 @@ export function multiPicker({ ic, label, options, value, onChange, actions = [],
       return b;
     }),
     actions.map((a, i) => [i === 0 && opts.length > 0 && el('hr', {}), menuItem({ ic: a.icon, label: a.label, onpick: (e) => { close(); a.onpick(adding(e)); } })]),
-  ], label));
+  ], label, menuClass));
   paint();
   return { node, get: () => [...vals], set: (x, next) => { vals = [...x]; if (next) opts = next; paint(); } };
 }

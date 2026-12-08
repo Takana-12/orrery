@@ -49,7 +49,7 @@
 [hidden] { display: none !important; }
 html, body { height: 100%; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.6 var(--ui); accent-color: var(--ink); }
-.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.sr-only { position: absolute; top: 0; left: 0; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .grow { flex: 1; min-width: 0; }
 svg.i { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 svg.i.s { width: 15px; height: 15px; }
@@ -105,6 +105,7 @@ button.chip[aria-pressed=true] { background: var(--tint-2); }
 button.chip[aria-pressed=true] > svg { color: var(--acc); }
 
 .menu { position: fixed; inset: auto; margin: 0; min-width: 232px; max-width: min(380px, calc(100vw - 16px)); max-height: min(440px, calc(100vh - 16px)); overflow: auto; padding: 5px; border: 1px solid var(--line); border-radius: var(--r); background: var(--raise); color: var(--ink); box-shadow: var(--shadow); font: 14px/1.5 var(--ui); }
+.menu.workspace-menu { max-height: min(660px, calc(100vh - 16px)); }
 /* a long list scrolls inside the menu, so whatever follows it (the effort gauge) stays in view */
 .menu:popover-open { display: flex; flex-direction: column; }
 .menu > * { flex: none; }
@@ -153,6 +154,15 @@ button.chip[aria-pressed=true] > svg { color: var(--acc); }
 
 /* ---------- frame ---------- */
 .app { position: relative; display: grid; grid-template-columns: var(--rail-w) minmax(0, 1fr); height: 100%; }
+/* The window itself never scrolls: the rail and the screen scroll inside themselves. Whatever spills out of them
+   (hidden text at a far-down position, a popup, the connection banner above) must not make the whole page movable,
+   not even by a pixel, and not by a script either (overflow: clip cannot be scrolled). Phones scroll the page instead. */
+@media (min-width: 561px) {
+  html { overflow: hidden; }
+  body { display: flex; flex-direction: column; overflow: clip; }
+  .banner { flex: none; }
+  .app { flex: 1; height: auto; min-height: 0; overflow: clip; }
+}
 /* The line between rail and screen: drag to resize (rail-resize.js). Out of the grid flow, centred on the border. */
 .rail-grip { position: absolute; top: 0; bottom: 0; left: calc(var(--rail-w) - 4px); width: 8px; z-index: 5; cursor: col-resize; touch-action: none; outline: none; }
 .rail-grip::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; background: transparent; transition: background-color .12s; }
@@ -286,6 +296,10 @@ h2 { font-size: 14px; font-weight: 600; margin: 30px 0 4px; display: flex; align
 .choice .lab { flex: 1; min-width: 0; }
 .choice small { display: block; color: var(--ink-2); }
 .ticket input[type=text], .ticket input[type=password] { margin-top: 8px; }
+/* "Another answer": a choice like the others, its box in place of the label. */
+.choice.free { align-items: center; margin-top: 4px; }
+.choice.free input:not([type=text], [type=password]) { margin-top: 0; }
+.ticket .choice.free input[type=text], .ticket .choice.free input[type=password] { flex: 1; min-width: 0; margin-top: 0; }
 .subject { background: var(--raise); border-radius: var(--r-s); padding: 10px 12px; margin: 6px 0; max-height: 320px; overflow: auto; }
 .facts { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12.5px; color: var(--ink-2); margin: 6px 0 0; }
 .facts span { display: inline-flex; gap: 5px; align-items: center; min-width: 0; }
@@ -343,6 +357,16 @@ details.raw .subject { margin-top: 6px; }
 .s-meta button.kind-tag { min-height: 0; padding: 3px 8px; margin: -3px -8px; gap: 5px; font-size: inherit; color: var(--ink-2); }
 .s-meta button.kind-tag:hover { background: var(--tint); color: var(--ink); }
 .s-meta .path { font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 46ch; }
+/* The work's folder is a link that opens it: underlined, with a hit area larger than it looks (padding cancelled by margin).
+   inline-block, not the buttons' inline-flex, so a long path still ends in an ellipsis. */
+.s-meta button.open-dir { display: inline-block; min-height: 0; padding: 3px 6px; margin: -3px -6px; border: 0; border-radius: var(--r); background: none; font-size: inherit; color: var(--ink-2);
+  text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); text-underline-offset: 3px; transition: color .1s, text-decoration-color .1s, opacity .1s; }
+.s-meta button.open-dir:hover { background: none; color: var(--ink); text-decoration-color: currentColor; }
+.s-meta button.open-dir:focus-visible { outline: 2px solid var(--acc); outline-offset: 1px; }
+.s-meta button.open-dir.opening { opacity: .55; }
+.s-meta button.open-dir.pressed { animation: open-dir-press .28s ease-out; }
+@keyframes open-dir-press { 0% { scale: 1; } 35% { scale: .94; } 70% { scale: 1.03; } 100% { scale: 1; } }
+@media (prefers-reduced-motion: reduce) { .s-meta button.open-dir.pressed { animation: none; } }
 .s-body { overflow: auto; padding: 16px 20px 8px; }
 .s-body .inner { max-width: 780px; margin: 0 auto; }
 .msg { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 0 10px; margin-bottom: 14px; }
@@ -857,8 +881,14 @@ textarea.voice-words { width: min(280px, 100%); min-height: 4.5em; max-height: 2
 .menu.ai-menu { overflow: visible; min-width: 220px; }
 .menu-item .sub.plain { font-family: var(--ui); font-size: 12px; }
 .menu-item.ai-agent[aria-expanded=true] { background: var(--tint-2); }
-.ai-sub { position: absolute; left: calc(100% + 4px); top: 0; min-width: 210px; max-width: 300px; max-height: min(420px, calc(100vh - 16px)); overflow: auto; padding: 5px; border: 1px solid var(--line); border-radius: var(--r); background: var(--raise); box-shadow: var(--shadow); display: flex; flex-direction: column; }
-.ai-sub.left { left: auto; right: calc(100% + 4px); }
+.ai-flyout { position: absolute; top: 0; min-width: min(210px, calc(100vw - 16px)); max-width: min(300px, calc(100vw - 16px)); max-height: min(420px, calc(100vh - 16px)); overflow: auto; padding: 5px; border: 1px solid var(--line); border-radius: var(--r); background: var(--raise); box-shadow: var(--shadow); display: flex; flex-direction: column; transform-origin: left top; transition: opacity var(--t-s) var(--ease), transform var(--t-s) var(--ease); }
+.ai-flyout.left { transform-origin: right top; }
+.ai-flyout.leaving { opacity: 0; transform: translateX(-6px) scale(.96); pointer-events: none; }
+.ai-flyout.left.leaving { transform: translateX(6px) scale(.96); }
+@starting-style { .ai-flyout { opacity: 0; transform: translateX(-6px) scale(.96); } .ai-flyout.left { transform: translateX(6px) scale(.96); } }
+.ai-efforts { min-width: min(260px, calc(100vw - 16px)); }
+.menu-item.ai-model[aria-expanded=true] { background: var(--tint-2); }
+@media (prefers-reduced-motion: reduce) { .ai-flyout { transition: none; } }
 .ai-sub > * { flex: none; }
 .ai-note { display: flex; gap: 8px; align-items: center; padding: 8px 9px; color: var(--ink-2); font-size: 13px; }
 

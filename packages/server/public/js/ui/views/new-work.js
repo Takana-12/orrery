@@ -1,7 +1,7 @@
 // New work: the box at the foot of the home screen. What to ask, and under it a bar of chips (where, who, which model,
 // how much say you keep).
 import { pickFolder, registerFolder, startWork } from '../../logic/actions.js';
-import { isSendChord, SEND_KEYS } from '../../logic/platform.js';
+import { isSendKey, sendKeys } from '../../logic/send-key.js';
 import { defaultChoice, ensureModels, stillValid, usableAgents, usableChoice } from '../../logic/ai.js';
 import { store } from '../../logic/store.js';
 import { beginVoice } from '../../logic/voice.js';
@@ -26,7 +26,7 @@ export function newWorkForm() {
   store.newDraft.error = '';
   const sentNote = el('div', { class: 'sent-note' });
   const authSlot = el('div', {});
-  const start = el('button', { class: 'primary ib', type: 'submit', title: `始める (${SEND_KEYS})`, 'aria-label': '始める' }, icon('send'));
+  const start = el('button', { class: 'primary ib', type: 'submit', title: `始める (${sendKeys()})`, 'aria-label': '始める' }, icon('send'));
 
   // Where: any number of workspaces, ticked in the chip's menu — ticking another adds it, ticking one again takes it
   // off. The first ticked is the main one: the agent starts in its folder and its settings (approvals, worktree, the
@@ -55,16 +55,13 @@ export function newWorkForm() {
     chosen = [...new Set(list)];
     store.newDraft.workspaces = [...chosen];
     project.set(chosen, projectOptions());
-    if (main() !== was) {
-      store.newDraft.planMode = false; // plan-first is for one request in one workspace
-      if (main()) useWorkspaceChoice(main());
-    }
+    if (main() !== was && main()) useWorkspaceChoice(main());
     syncForm();
   };
   // "別のフォルダを開く" goes straight to Explorer; a folder chosen there becomes the one workspace, or is ticked alongside
   // the others when Ctrl or Shift was held, as with the items above it.
   const project = multiPicker({
-    ic: 'folder', label: 'ワークスペース', value: chosen, options: projectOptions(),
+    ic: 'folder', label: 'ワークスペース', value: chosen, options: projectOptions(), menuClass: 'workspace-menu',
     onChange: (list) => choose(list),
     actions: [{ label: '別のフォルダを開く', icon: 'plus', onpick: (adding) => openFolder(adding) }],
   });
@@ -198,9 +195,6 @@ export function newWorkForm() {
     wt.setAttribute('aria-label', wt.title);
   };
   wt.addEventListener('click', () => { wt.setAttribute('aria-pressed', String(wt.getAttribute('aria-pressed') !== 'true')); paintWt(); });
-  // Plan first: kept in store.newDraft so it survives a trip to another screen, but never saved per workspace.
-  const plan = el('button', { type: 'button', class: 'chip', 'aria-pressed': String(store.newDraft.planMode), title: '先に計画を出させて、承認してから実装させる', 'aria-label': '先に計画を出させる' }, icon('plan', 's'));
-  plan.addEventListener('click', () => { store.newDraft.planMode = !store.newDraft.planMode; plan.setAttribute('aria-pressed', String(store.newDraft.planMode)); });
 
   const syncForm = () => {
     const prov = provider.get();
@@ -214,7 +208,6 @@ export function newWorkForm() {
     envLink.hidden = !p;
     envCount.textContent = p?.envCount ? String(p.envCount) : '';
     const wtDefault = p?.useWorktree !== false;
-    plan.setAttribute('aria-pressed', String(store.newDraft.planMode));
     if (wtFor !== `${main()}|${wtDefault}`) { wtFor = `${main()}|${wtDefault}`; wt.setAttribute('aria-pressed', String(wtDefault)); paintWt(); }
     const out = store.state.auth[prov].loggedIn === false;
     start.disabled = out;
@@ -226,9 +219,9 @@ export function newWorkForm() {
   const card = el('div', { class: 'composer' });
   const att = attachments('new', prompt, card, (m) => { err.textContent = m; });
   card.append(prompt,
-    el('div', { class: 'bar one-line' }, att.button, speak, project.node, envLink, ai.node, approval.node, policy.node, plan, wt, el('span', { class: 'grow' }), start));
+    el('div', { class: 'bar one-line' }, att.button, speak, project.node, envLink, ai.node, approval.node, policy.node, wt, el('span', { class: 'grow' }), start));
   const form = el('form', { class: 'new' }, authSlot, err, sentNote, el('div', { class: 'above-box' }, att.tray), el('div', { class: 'dock' }, card));
-  prompt.addEventListener('keydown', (e) => { if (isSendChord(e)) { e.preventDefault(); form.requestSubmit(); } });
+  prompt.addEventListener('keydown', (e) => { if (isSendKey(e)) { e.preventDefault(); form.requestSubmit(); } });
   // Sending shows at once: the box empties, the work appears in the rail as "送信中", and this screen stays ready for
   // the next request. If it cannot be sent, the text comes back into the box.
   form.addEventListener('submit', async (e) => {
@@ -245,14 +238,13 @@ export function newWorkForm() {
       model: ai.get().model,
       effort: ai.get().effort,
       approvalMode: approval.get(),
-      planMode: store.newDraft.planMode,
       worktree: wt.getAttribute('aria-pressed') === 'true',
       codexPolicy: policy.get(),
       workspaces: [...chosen],
       projectName: chosen.map(nameOf).filter(Boolean).join('・'),
     }, {
       // Shown in the rail from this instant: empty the box and stay ready for the next request.
-      onQueued: () => { prompt.value = ''; autoGrow(prompt); att.clear(); plan.setAttribute('aria-pressed', 'false'); },
+      onQueued: () => { prompt.value = ''; autoGrow(prompt); att.clear(); },
       afterQueued: () => prompt.focus(),
       onProject: (projectId, extra) => { remember('crProject', projectId); remember('crProjects', JSON.stringify([projectId, ...extra])); },
       onFail: (message, text) => {

@@ -1,8 +1,8 @@
 // One piece of work: its conversation, what it is waiting for, and the box to say more.
-import { act, confirmSent, loadTranscript, markSeen, sendMessage } from '../../logic/actions.js';
+import { act, confirmSent, loadTranscript, markSeen, openPath, sendMessage } from '../../logic/actions.js';
 import { composerChoice } from '../../logic/ai.js';
 import { ago, agoWord, clock, mb } from '../../logic/format.js';
-import { isSendChord, SEND_KEYS } from '../../logic/platform.js';
+import { isSendKey, sendKeys } from '../../logic/send-key.js';
 import { sessionModel, workspacesOf } from '../../logic/selectors.js';
 import { store } from '../../logic/store.js';
 import { missingOf, missingText } from '../../logic/schedules.js';
@@ -35,6 +35,24 @@ function prLink(pr) {
   return el('a', { class: `pr pr-${(pr.draft && pr.state === 'OPEN' ? 'draft' : pr.state).toLowerCase()}`, href: pr.url, target: '_blank', rel: 'noopener noreferrer', title: `${pr.title}
 ${pr.url}` },
     icon('pr', 's'), `#${pr.number}`, word && el('span', { class: 'pr-state' }, word));
+}
+
+/**
+ * The folder the work runs in, as a link: a click opens it in this computer's file manager at once (the server decides
+ * how; a refusal comes back as a notice). A worktree that was cleared away is no longer there, so it stays plain text.
+ */
+function cwdLink(s) {
+  if (!s.cwd || s.worktree?.removed) return el('span', { class: 'path', title: s.cwd }, s.cwd);
+  const a = el('button', { type: 'button', class: 'path open-dir', title: `フォルダを開く
+${s.cwd}`, 'aria-label': `作業中のフォルダを開く: ${s.cwd}` }, s.cwd);
+  a.addEventListener('click', async () => {
+    // Answer the press before the server does: a small bounce, and dimmed until the folder has been asked to open.
+    a.classList.remove('pressed');
+    void a.offsetWidth;
+    a.classList.add('pressed', 'opening');
+    try { await openPath(s.cwd, s.id); } finally { a.classList.remove('opening'); }
+  });
+  return a;
 }
 
 /**
@@ -170,7 +188,7 @@ export function sessionView(id) {
   };
   send.addEventListener('click', submit);
   text.addEventListener('input', () => store.composerDrafts.set(id, text.value));
-  text.addEventListener('keydown', (e) => { if (isSendChord(e)) submit(); });
+  text.addEventListener('keydown', (e) => { if (isSendKey(e)) { e.preventDefault(); submit(); } });
 
   if (ui.focusComposer) { ui.focusComposer = false; text.focus(); }
   let headSig = '';
@@ -195,7 +213,7 @@ export function sessionView(id) {
       const res = s.resources;
       // Schedules this work handed over (application/schedules.ts intake): one chip each, opening its form.
       const made = (store.state.schedules ?? []).filter((x) => x.source?.sessionId === id).map((x) => ({ id: x.id, name: x.name || 'スクリプト', enabled: x.enabled, lack: missingText(missingOf(x)) }));
-      const sig = [JSON.stringify(made), s.lifecycle, s.completion, s.task?.kind, s.task?.kindPinned, s.taskTitle, s.effort, s.approvalMode, s.deferredMessage, s.busyWith, s.awaitingBackground, JSON.stringify(s.usageResume ?? null), (s.background ?? []).join('、'), others.length, JSON.stringify(s.task?.humanSteps ?? null), stepsShown.get(id), store.everyStep.has(id), s.queuePosition, s.task?.validating, s.task?.validation?.at, s.task?.fixRounds, s.live, s.process, s.model, s.archived, s.resumability, JSON.stringify(s.pullRequest ?? null), res?.processCount, res && Math.round(res.workingSetBytes / 5e6), s.error, store.errors.get(id), ago(s.lifecycleSince)].join('|');
+      const sig = [JSON.stringify(made), s.lifecycle, s.completion, s.task?.kind, s.task?.kindPinned, s.taskTitle, s.effort, s.approvalMode, s.deferredMessage, s.busyWith, s.awaitingBackground, JSON.stringify(s.usageResume ?? null), (s.background ?? []).join('、'), others.length, JSON.stringify(s.task?.humanSteps ?? null), stepsShown.get(id), store.everyStep.has(id), s.queuePosition, s.task?.validating, s.task?.validation?.at, s.task?.fixRounds, s.live, s.process, s.model, s.archived, s.resumability, s.cwd, s.worktree?.removed, JSON.stringify(s.pullRequest ?? null), res?.processCount, res && Math.round(res.workingSetBytes / 5e6), s.error, store.errors.get(id), ago(s.lifecycleSince)].join('|');
       if (sig !== headSig) {
         headSig = sig;
         name.set(s.taskTitle);
@@ -211,7 +229,7 @@ export function sessionView(id) {
           // What the work is (read from its replies, or chosen here): a click switches it, at once.
           kind && el('button', { type: 'button', class: `chip kind-tag${s.task.kindPinned ? ' pinned' : ''}`, title: kind.tip, 'aria-label': `種類: ${kind.word}（押すと切り替え）`, onclick: () => act(id, 'kind', { kind: kind.next }) }, icon(kind.icon, 's'), kind.word),
           el('span', { title: 'ワークスペース' }, icon('folder', 's'), workspacesOf(s)),
-          el('span', { class: 'path', title: s.cwd }, s.cwd),
+          cwdLink(s),
           s.worktree && el('span', { title: s.worktree.removed ? (s.worktree.keptBranch ? '作業用フォルダは片付け済み。変更はこのブランチに残っています' : '作業用フォルダは片付け済み') : `この作業専用のフォルダ（git worktree）。完了にするか片付けると自動で削除されます\n${s.worktree.path}` }, icon('branch', 's'), s.worktree.branch, s.worktree.removed ? '（片付け済み）' : ''),
           s.pullRequest && prLink(s.pullRequest),
           ...made.map((x) => el('button', { type: 'button', class: 'chip', title: x.lack ? `この作業が作ったスケジュール。オンにする前に設定するもの: ${x.lack}` : 'この作業が作ったスケジュール', onclick: () => { store.scheduleOpen = x.id; go('#/schedules'); } },
@@ -257,7 +275,7 @@ export function sessionView(id) {
           put(verdict, el('div', { class: 'verdict-line' }, icon('user', 'amber'), el('strong', {}, 'あなたの作業'), el('span', { class: 'note' }, `残り${left}件`)));
         } else put(verdict, verdictNodes(s));
         const sendWord = holds ? '終わったら送る' : s.live ? '送る' : '再開して送る';
-        send.title = `${sendWord} (${SEND_KEYS})`;
+        send.title = `${sendWord} (${sendKeys()})`;
         send.setAttribute('aria-label', sendWord);
         text.placeholder = holds ? '次に頼むことを書いておけます（いまの作業が終わったら自動で送ります）' : s.lifecycle === 'interrupted' ? '続きの指示を書く' : '追加の指示を書く';
         put(held, s.deferredMessage && el('div', { class: 'held-box' }, icon('send', 's'), el('div', { class: 'text' }, s.deferredMessage), el('button', { class: 'quiet', onclick: () => act(id, 'unsend') }, icon('x', 's'), '取り消す')));

@@ -1,7 +1,7 @@
 {
   "name": "orrery",
   "private": true,
-  "version": "0.10.0",
+  "version": "0.11.0",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -20,7 +20,10 @@
     "test:update-ui": "electron packages/server/test/update-ui.mjs",
     "test:voice-ui": "electron packages/server/test/voice-ui.mjs",
     "test:session-title-ui": "electron packages/server/test/session-title-ui.mjs",
+    "test:session-cwd-ui": "electron packages/server/test/session-cwd-ui.mjs",
     "test:rail-ui": "electron packages/server/test/rail-ui.mjs",
+    "test:ai-picker-ui": "electron packages/server/test/ai-picker-ui.mjs",
+    "test:question-ui": "electron packages/server/test/question-ui.mjs",
     "typecheck": "tsc --noEmit",
     "e2e": "node packages/server/test/e2e.ts && node packages/server/test/e2e-supervisors.ts",
     "app": "electron .",

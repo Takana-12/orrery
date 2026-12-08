@@ -70,7 +70,7 @@ npm run install-app
 | | Windows | macOS |
 |---|---|---|
 | 常駐する場所 | トレイ（通知領域） | メニューバー＋Dock（判断待ちの件数を Dock のバッジで表示） |
-| 送信のキー | Ctrl+Enter | ⌘+Enter（Ctrl+Enter も使えます） |
+| 送信のキー | Ctrl+Enter（設定で Enter に切り替え可） | ⌘+Enter（Ctrl+Enter も使えます。設定で Enter に切り替え可） |
 | データの場所 | `%LOCALAPPDATA%\AgentControlRoom` | `~/Library/Application Support/AgentControlRoom` |
 | 環境変数の暗号化 | Windows の DPAPI | ログインキーチェーンに置いた鍵（AES-256-GCM） |
 | Orrery が強制終了されたとき | 起動したプロセスは OS がすべて終了させる | 通常の終了ではすべて終了させる。`kill -9` や電源断のときは、エージェントが起動したもの（開発サーバーなど）が残ることがある |

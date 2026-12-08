@@ -41,7 +41,10 @@ export function collectAnswers(item) {
   const answers = {};
   for (const q of item.questions) {
     const d = draft[q.id] ?? { picked: new Set(), free: '' };
-    const v = d.free.trim() ? [d.free.trim()] : [...d.picked];
+    const free = d.free.trim();
+    // With options, the written answer goes only while it is the chosen one (with the ticked options, when several
+    // may be chosen); a choice made after writing wins over what is still written in the box.
+    const v = !q.options.length ? (free ? [free] : []) : [...d.picked, ...(d.useFree && free ? [free] : [])];
     if (!v.length) {
       if (q.optional) continue;
       return { missing: true };
@@ -196,7 +199,7 @@ export const reportCommand = (sessionId, command, exitCode, output) =>
 
 /**
  * Start a piece of work. It shows in the rail at once (store.sending); the server is asked afterwards.
- * `draft`: { text, suffix, provider, model, effort, approvalMode, planMode, worktree, codexPolicy, workspaces, projectName }.
+ * `draft`: { text, suffix, provider, model, effort, approvalMode, worktree, codexPolicy, workspaces, projectName }.
  * `workspaces`: where, main one first (project ids, or "path:<folder>" for a folder to register first). Callers with a
  * single one may give `projectId` / `folder` instead.
  * `hooks` let the screen follow along without this function knowing about it:
@@ -207,24 +210,18 @@ export const reportCommand = (sessionId, command, exitCode, output) =>
  *   keepDraft             the work did not come from the new-work box (voice): leave what is being written there
  */
 export async function startWork(draft, hooks = {}) {
-  const body = { provider: draft.provider, prompt: draft.text + draft.suffix, checkCommand: null, autoFix: false, model: draft.model || null, effort: draft.effort || null, approvalMode: draft.approvalMode, planMode: draft.planMode };
+  const body = { provider: draft.provider, prompt: draft.text + draft.suffix, checkCommand: null, autoFix: false, model: draft.model || null, effort: draft.effort || null, approvalMode: draft.approvalMode };
   if (typeof draft.worktree === 'boolean') body.worktree = draft.worktree;
   if (draft.provider === 'codex' && draft.codexPolicy && draft.approvalMode !== 'auto') body.codex = { approvalPolicy: draft.codexPolicy };
   const entry = { title: draft.text.trim().replace(/\s+/g, ' ').slice(0, 40), provider: draft.provider, projectName: draft.projectName, sessionId: null, error: null };
   store.sending.push(entry);
-  if (!hooks.keepDraft) {
-    store.newDraft.prompt = '';
-    store.newDraft.planMode = false;
-  }
+  if (!hooks.keepDraft) store.newDraft.prompt = '';
   hooks.onQueued?.();
   store.changed();
   hooks.afterQueued?.();
   const fail = (message) => {
     entry.error = message;
-    if (!hooks.keepDraft && !store.newDraft.prompt.trim()) { // give the words back, with the plan-first switch they were sent with
-      store.newDraft.prompt = draft.text;
-      store.newDraft.planMode = !!draft.planMode;
-    }
+    if (!hooks.keepDraft && !store.newDraft.prompt.trim()) store.newDraft.prompt = draft.text; // give the words back
     hooks.onFail?.(message, draft.text);
     store.changed();
   };

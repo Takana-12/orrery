@@ -225,7 +225,9 @@ async function verify() {
     // The rail stays in use beside the layer: a real click there goes where it always goes, the layer stays as it was,
     // and the keyboard comes back to the layer (Enter still sends).
     assert.equal(await run('document.querySelector(".main").inert'), true, 'the screen under the layer takes no input');
-    await click('.rail button[aria-label=スケジュール]');
+    await click('.rail .foot-menu'); // the rail's foot is one menu now
+    await until(() => run('!!document.querySelector(".foot-menu-list:popover-open")'), 'the rail menu to open');
+    await click('.foot-menu-list .menu-item[title^="スケジュール"]');
     await until(async () => (await run('location.hash')) === '#/schedules', 'a click on the rail to go through');
     assert.equal(await voice('phase'), 'review', 'the layer stays open with its plan');
     assert.equal(await run('document.body.dataset.voice'), 'on');

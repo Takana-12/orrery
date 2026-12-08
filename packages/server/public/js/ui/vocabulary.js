@@ -1,5 +1,6 @@
 // Vocabulary: one lamp + one word per state. The only place that says how a state reads and looks.
 import { MOD } from '../logic/platform.js';
+import { sendMode } from '../logic/send-key.js';
 import { ticketKind } from '../logic/selectors.js';
 import { icon, SVG } from './icons.js';
 
@@ -79,8 +80,11 @@ export const ptag = (p) => {
   s.append(t);
   return s;
 };
-/** The keyboard, as listed in settings. Each entry: alternatives (each a combination of keys) and what they do. */
-export const SHORTCUTS = [
+/**
+ * The keyboard, as listed in settings. Each entry: alternatives (each a combination of keys) and what they do.
+ * Sending follows the chosen send key (logic/send-key.js); with Enter, the new line moves to Shift+Enter.
+ */
+export const shortcuts = (mode = sendMode()) => [
   { keys: [['Space'], ['n']], word: 'ホームで新しい作業を書く' },
   { keys: [['Space 長押し']], word: '音声で頼む（離すと送る）' },
   { keys: [['i']], word: 'ホーム' },
@@ -92,7 +96,9 @@ export const SHORTCUTS = [
   { keys: [['j'], ['k']], word: '次 / 前の項目' },
   { keys: [['1–9']], word: '選択肢を選ぶ' },
   { keys: [['Enter']], word: '項目を開く' },
-  { keys: [[MOD, 'Enter']], word: '送信' },
+  ...(mode === 'enter'
+    ? [{ keys: [['Enter'], [MOD, 'Enter']], word: '送信' }, { keys: [['Shift', 'Enter']], word: '改行' }]
+    : [{ keys: [[MOD, 'Enter']], word: '送信' }]),
   { keys: [['Esc']], word: '戻る' },
 ];
 export const EFFORT = { none: 'なし', minimal: '最小', low: '低', medium: '中', high: '高', xhigh: '最高', max: '最大', ultra: 'ウルトラ' };

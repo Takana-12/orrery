@@ -178,6 +178,7 @@ async function start() {
 
 const loginItem = platform.loginItem(app);
 const notified = new Set();
+const shownNotes = new Set();
 let firstRefresh = true;
 let lastAttention = 0;
 
@@ -205,7 +206,13 @@ function refresh() {
     if (firstRefresh || focused || !Notification.isSupported()) continue;
     const kind = item.type === 'user_question' ? '質問' : '承認の依頼';
     const n = new Notification({ title: `${kind}: ${item.taskTitle}`, body: String(item.summary).slice(0, 160), icon: join(here, 'icon.png') });
-    n.on('click', () => showWindow('#/'));
+    // Open the conversation the request belongs to, where it is answered, not the home screen.
+    const target = item.sessionId ? `#/s/${item.sessionId}` : '#/';
+    // Hold the notification: on Windows a collected one no longer reports clicks from the notification centre.
+    // ('close' also fires when it only moves there, so it is not a reason to let go; the oldest are dropped instead.)
+    shownNotes.add(n);
+    if (shownNotes.size > 50) shownNotes.delete(shownNotes.values().next().value);
+    n.on('click', () => { shownNotes.delete(n); showWindow(target); });
     n.show();
     console.log(`[control-room] notification shown: ${kind}`);
   }

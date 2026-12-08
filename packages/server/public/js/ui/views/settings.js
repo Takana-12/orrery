@@ -4,6 +4,7 @@ import { addProjectFromFolder, checkAppUpdate, loadAppUpdate, loadStorage, prepa
 import { fullStamp } from '../../logic/format.js';
 import { knowledgeUsage } from '../../logic/knowledge.js';
 import { TRAY } from '../../logic/platform.js';
+import { newlineKeys, SEND_MODES, sendMode, setSendMode } from '../../logic/send-key.js';
 import { newVersionText } from '../../logic/selectors.js';
 import { store } from '../../logic/store.js';
 import { AGENTS, usableAgents } from '../../logic/ai.js';
@@ -16,7 +17,7 @@ import { go, route } from '../shell.js';
 import { SETTINGS_SECTIONS, sectionAnchor } from '../settings-sections.js';
 import { setTheme, theme, THEMES } from '../theme.js';
 import { canSeeThrough, CLEAR_STEP, MAX_CLEAR, setWindowClear, windowClear } from '../window-opacity.js';
-import { APPROVAL_OPTS, PROVIDER, SHORTCUTS } from '../vocabulary.js';
+import { APPROVAL_OPTS, PROVIDER, shortcuts } from '../vocabulary.js';
 
 /** A setting: name (and an optional one-line note) at the left, the control at the right. */
 const row = (name, note, ...control) => el('div', { class: 'set-row' }, el('div', { class: 'lab' }, el('b', {}, name), note), el('div', { class: 'ctl' }, ...control));
@@ -208,9 +209,18 @@ export function settingsView() {
   const addProject = el('div', { class: 'stepper end' }, el('button', { type: 'button', class: 'ib', title: 'プロジェクトを追加', 'aria-label': 'プロジェクトを追加', onclick: () => addProjectFromFolder() }, icon('plus', 's')));
 
   // ---- ショートカット ----
-  const keys = el('div', { class: 'keys' }, SHORTCUTS.map((k) => el('div', { class: 'key-row' },
+  // Which key sends, for every box that sends at once. Kept in this browser (logic/send-key.js); the list below follows it.
+  const keys = el('div', { class: 'keys' });
+  const paintKeys = () => keys.replaceChildren(...shortcuts().map((k) => el('div', { class: 'key-row' },
     el('span', { class: 'key-caps' }, k.keys.map((c, i) => [i > 0 && el('span', { class: 'or' }, '/'), caps(c)])),
     el('span', {}, k.word))));
+  const newlineNote = el('small', {}, `改行は ${newlineKeys()}`);
+  const sendSeg = segmented('送信のキー', SEND_MODES, sendMode(), (v) => {
+    setSendMode(v);
+    newlineNote.textContent = `改行は ${newlineKeys()}`;
+    paintKeys();
+  });
+  paintKeys();
 
   // ---- 保存データ ----
   const storeInfo = el('small', {}, '…');
@@ -360,7 +370,9 @@ export function settingsView() {
     group('projects',
       el('div', { class: 'set-head' }, el('span', {}), el('span', { title: 'このワークスペースが何か。音声の依頼をどのワークスペースに振り分けるかを、AIがこれを見て決めます' }, '説明'), el('span', { title: '新しい作業での承認の任せ方（新しい作業の画面でも切り替えられます）' }, '承認'), el('span', { title: '新しい作業を専用の git worktree で始める（新しい作業の画面でも切り替えられます）' }, 'worktree'), el('span', { title: 'このプロジェクトでの指示から、こだわりを抽出して記録する（全体の設定がオンのときだけ働きます）' }, 'こだわり'), el('span', { title: 'このプロジェクトの新しい作業の最初のメッセージの先頭に付ける文章（全体のデフォルトメッセージの後ろ）' }, 'メッセージ'), el('span', {}, '環境変数')),
       projects, noProjects, addProject),
-    group('shortcuts', keys),
+    group('shortcuts',
+      row('送信', newlineNote, sendSeg),
+      keys),
     group('storage',
       row('アーカイブの記録', storeInfo, days.node, purgeBtn),
       purgeNote),

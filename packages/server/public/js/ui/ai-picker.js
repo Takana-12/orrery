@@ -1,6 +1,6 @@
 // The AI chip: one control for who answers. Its menu lists the agents the human uses (設定 → 使うAI); pointing at one opens its
-// models right beside it, and picking one there is the choice. How hard the chosen model thinks is set at the foot of
-// the agents' column. Used by new work, the side chats and the settings.
+// models right beside it, and pointing at a model offers its effort beside that. The effort at the foot of the
+// agents' column remains available too. Used by new work, the side chats and the settings.
 import { defaultChoice, ensureModels, findModel, modelsOf, stillValid, usableAgents, withModel } from '../logic/ai.js';
 import { el, put } from './dom.js';
 import { effortGauge, effortWord } from './effort-gauge.js';
@@ -43,27 +43,97 @@ export function aiPicker({ value, onChange, recall = (p) => defaultChoice(p), la
   // ---- the menu: agents on the left, the pointed agent's models beside it ----
   let menu = null;
   let subFor = null;
+  let effortFor = null;
+  const dismiss = (panel) => {
+    if (!panel) return;
+    panel.classList.add('leaving');
+    panel.inert = true;
+    panel.setAttribute('aria-hidden', 'true');
+    setTimeout(() => panel.remove(), 200);
+  };
+  const closeEffort = () => {
+    dismiss(menu?.querySelector('.ai-efforts:not(.leaving)'));
+    for (const r of menu?.querySelectorAll('.ai-model') ?? []) r.setAttribute('aria-expanded', 'false');
+    effortFor = null;
+  };
   const closeSub = () => {
-    menu?.querySelector('.ai-sub')?.remove();
+    closeEffort();
+    dismiss(menu?.querySelector('.ai-sub:not(.leaving)'));
     for (const r of menu?.querySelectorAll('.ai-agent') ?? []) r.setAttribute('aria-expanded', 'false');
     subFor = null;
+  };
+  /** Flyouts are siblings: scrolling the models must not clip the effort gauge. */
+  const beside = (panel, parent, row, preferLeft = false) => {
+    const mb = menu.getBoundingClientRect();
+    const pb = parent.getBoundingClientRect();
+    const rb = row.getBoundingClientRect();
+    const width = panel.offsetWidth;
+    const right = pb.right + 4;
+    const left = pb.left - width - 4;
+    const toLeft = preferLeft ? left >= 8 || right + width > innerWidth - 8 : right + width > innerWidth - 8 && left >= 8;
+    panel.classList.toggle('left', toLeft);
+    panel.style.left = `${Math.max(8, Math.min(toLeft ? left : right, innerWidth - width - 8)) - mb.left}px`;
+    panel.style.top = `${Math.max(8, Math.min(rb.top - 6, innerHeight - panel.offsetHeight - 8)) - mb.top}px`;
+  };
+  const openEffort = (p, model, row, close, focus = false) => {
+    if (!menu || !model.efforts?.length) return;
+    if (effortFor !== model.id) {
+      closeEffort();
+      effortFor = model.id;
+      row.setAttribute('aria-expanded', 'true');
+      const next = withModel(choice, p, model);
+      const panel = el('div', { class: 'ai-flyout ai-efforts', role: 'group', 'aria-label': `${model.label} の思考量` },
+        effortGauge({ levels: model.efforts, value: next.effort, title: `思考量（${model.label}）`,
+          onChange: (effort) => { commit({ ...next, effort }); close(); } }));
+      panel.addEventListener('keydown', (e) => {
+        if (e.key !== 'ArrowLeft') return;
+        // Left from the first bar returns to the model; other bars keep the shared arrow-key behavior.
+        if (document.activeElement !== panel.querySelector('.fx-bar')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        row.focus();
+        closeEffort();
+      });
+      menu.append(panel);
+      const sub = row.closest('.ai-sub');
+      beside(panel, sub, row, sub.classList.contains('left'));
+    }
+    if (focus) menu.querySelector('.ai-efforts:not(.leaving) .fx-bar[tabindex="0"]')?.focus();
   };
   /** Show `p`'s models beside its row. focus: put the keyboard in the list. */
   const openSub = (p, close, focus = false) => {
     if (!menu) return;
     const row = menu.querySelector(`.ai-agent[data-agent="${p}"]`);
     if (!row) return;
-    menu.querySelector('.ai-sub')?.remove();
+    closeSub();
     subFor = p;
     for (const r of menu.querySelectorAll('.ai-agent')) r.setAttribute('aria-expanded', String(r === row));
     const entry = modelsOf(p);
     const pick = (next) => { commit(next); close(); };
-    const sub = el('div', { class: 'ai-sub', role: 'menu', 'aria-label': `${PROVIDER[p]} のモデル` },
+    const sub = el('div', { class: 'ai-flyout ai-sub', role: 'menu', 'aria-label': `${PROVIDER[p]} のモデル` },
       !entry || entry.status === 'loading'
         ? el('div', { class: 'ai-note' }, icon('running', 's spin'), '読み込んでいます…')
         : entry.status === 'failed'
           ? el('div', { class: 'ai-note' }, icon('error', 's'), 'モデルの一覧を取得できませんでした')
-          : entry.models.map((m) => menuItem({ label: m.label, title: m.description ?? null, checked: choice.provider === p && choice.model === m.id, onpick: () => pick(withModel(choice, p, m)) })),
+          : entry.models.map((m) => {
+            const item = menuItem({ label: m.label, title: m.description ?? null, checked: choice.provider === p && choice.model === m.id, onpick: () => pick(withModel(choice, p, m)) });
+            item.classList.add('ai-model');
+            item.dataset.model = m.id;
+            if (m.efforts?.length) {
+              item.setAttribute('aria-haspopup', 'menu');
+              item.setAttribute('aria-expanded', 'false');
+              item.append(icon('next', 's dim'));
+              item.addEventListener('mouseenter', () => openEffort(p, m, item, close));
+              item.addEventListener('keydown', (e) => {
+                if (e.key !== 'ArrowRight') return;
+                e.preventDefault();
+                e.stopPropagation();
+                openEffort(p, m, item, close, true);
+              });
+            } else item.addEventListener('mouseenter', closeEffort);
+            item.addEventListener('focus', () => { if (effortFor !== m.id) closeEffort(); });
+            return item;
+          }),
       el('hr', {}),
       menuItem({ ic: 'sliders', label: '既定', title: `${PROVIDER[p]} 側の設定のモデルと思考量を使う`, checked: choice.provider === p && choice.model === '', onpick: () => pick({ provider: p, model: '', effort: '' }) }));
     sub.addEventListener('keydown', (e) => {
@@ -78,21 +148,18 @@ export function aiPicker({ value, onChange, recall = (p) => defaultChoice(p), la
       e.preventDefault();
       e.stopPropagation();
     });
+    sub.addEventListener('scroll', closeEffort);
+    sub.lastChild.addEventListener('mouseenter', closeEffort);
+    sub.lastChild.addEventListener('focus', closeEffort);
     menu.append(sub);
-    // Beside the agent's row; on the left when there is no room on the right; moved up as far as it must to fit.
-    const mb = menu.getBoundingClientRect();
-    const rb = row.getBoundingClientRect();
-    sub.style.top = `${rb.top - mb.top - 6}px`;
-    const sb = sub.getBoundingClientRect();
-    if (sb.right > innerWidth - 8) sub.classList.add('left');
-    const over = sb.bottom - (innerHeight - 8);
-    if (over > 0) sub.style.top = `${Math.max(8 - mb.top, rb.top - mb.top - 6 - over)}px`;
+    beside(sub, menu, row);
     if (focus) (sub.querySelector('.menu-item[aria-checked=true]') ?? sub.querySelector('.menu-item'))?.focus();
   };
 
   const fill = ({ close, repaint, menu: m }) => {
     menu = m;
     subFor = null;
+    effortFor = null;
     const levels = findModel(choice.provider, choice.model)?.efforts ?? [];
     // Only the subscriptions the human uses (設定 → 使うAI).
     const agents = usableAgents().map((p) => {
@@ -130,7 +197,7 @@ export function aiPicker({ value, onChange, recall = (p) => defaultChoice(p), la
       ensureModels(p).then(() => {
         paint();
         if (menu?.isConnected && subFor === p) {
-          const focused = menu.querySelector('.ai-sub')?.contains(document.activeElement);
+          const focused = menu.querySelector('.ai-sub:not(.leaving)')?.contains(document.activeElement);
           openSub(p, () => menu?.hidePopover(), focused);
         }
       });

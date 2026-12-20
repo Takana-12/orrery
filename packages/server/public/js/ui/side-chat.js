@@ -7,6 +7,7 @@ import { store } from '../logic/store.js';
 import { toolSummary } from '../logic/text.js';
 import { aiPicker } from './ai-picker.js';
 import { attachments } from './attachments.js';
+import { copyButton } from './copy-button.js';
 import { $, autoGrow, el, put, sync } from './dom.js';
 import { icon } from './icons.js';
 import { richText } from './task-parts.js';
@@ -32,7 +33,8 @@ export function drawChats() {
 /** One line of the conversation. Only what the AI said is read as Markdown; tool use is one quiet line. */
 function entryNode(e) {
   if (e.role === 'user') return el('div', { class: 'sc-msg user' }, el('div', { class: 'text' }, e.text));
-  if (e.role === 'assistant') return el('div', { class: 'sc-msg ai' }, el('div', { class: 'text rich' }, richText(e.text)));
+  if (e.role === 'assistant') return el('div', { class: 'sc-msg ai' }, el('div', { class: 'text rich' }, richText(e.text)),
+    el('div', { class: 'sc-foot' }, copyButton(() => e.text, '返答をMarkdownでコピー', 'msg-copy')));
   if (e.role === 'tool') {
     if (/^[✔✖] /.test(e.text)) return null; // what a lookup returned: the answer says what mattered
     const { glyph, line } = toolSummary(e.text);

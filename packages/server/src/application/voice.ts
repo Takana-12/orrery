@@ -1,7 +1,13 @@
 // Voice input use cases: a recording becomes text (on this machine), and the text becomes pieces of work, each with
-// its workspace, agent and model. The recording arrives while the human is still speaking: each stretch between pauses
-// is read as it ends, and when they stop for a moment the planning starts too, so that little is left to wait for once
-// they have finished. Nothing is started here: the page shows what was understood and starts each piece
+// its workspace, agent and model. The recording arrives while the human is still speaking, and the words go back to
+// the page while they are said, read twice over:
+//   - the stretch being said is read again each time more of it arrives, by a recogniser quick enough for that
+//     (Speech.draft), so the page shows each word a fraction of a second after it is spoken
+//   - each stretch that a pause has ended is read once more by the recogniser chosen in settings (Speech.transcribe),
+//     which may take seconds; its words replace the quick ones when they arrive
+// So nothing is left to read when the human stops: at most the last stretch still has its quick words, and those are
+// what is used if the better ones are not there in a moment. When they stop for a moment the planning starts too.
+// Nothing is started here: the page shows what was understood and starts each piece
 // through the same path as work that was typed (Sessions.start), so approvals and worktrees follow each workspace's
 // own settings. Recognisers write English inside Japanese badly ("オルリー" for Orrery): the planner, and for a spoken
 // reply a tidying step, put it back into English with the help of the human's own words.
@@ -26,6 +32,25 @@ const MIN_VOICE_BYTES = SPEECH_SAMPLE_RATE * 2 * 0.3;
 const SILENCE_PEAK = 0.01;
 /** Quiet for this long, the human has probably finished: what was said so far is planned without waiting to be told. */
 const GUESS_AFTER_SECONDS = 0.9;
+/**
+ * A stretch read while it is said is cut sooner than the recogniser would need: each new reading of it takes longer
+ * the longer it is (0.4 s for ten seconds), and the words must keep up with the voice.
+ */
+const LIVE_MAX_SECONDS = 10;
+/**
+ * And once it has run this long, a breath ends it (see PauseCutter): what was said before the breath is then read
+ * for good and stands still, instead of being read again with every word that follows.
+ */
+const LIVE_EAGER_SECONDS = 3;
+/**
+ * The first moment of a stretch is not read yet: from a syllable or two a recogniser makes up a word ("Since" for
+ * "セッ…"), and it would flash by before the real one.
+ */
+const LIVE_MIN_SECONDS = 0.7;
+/** How long the end of a recording waits for the chosen recogniser's words before it settles for the quick ones. */
+export const SETTLE_WAIT_MS = 400;
+/** A recording read to its end after the page was given its quick words is kept this long for the page to ask (settled). */
+const SETTLED_KEEP_MS = 30_000;
 /** A recording nothing more is heard of for this long was given up (the layer was closed). */
 const RECORDING_IDLE_MS = 60_000;
 /** A plan made ahead that nobody asks for within this long is forgotten. */
@@ -39,6 +64,18 @@ interface Recording {
   parts: Promise<string>[];
   texts: string[];
   read: number;
+  /** The quick reading of each stretch that has ended (the same promise as in `parts` where that one is the quick one). */
+  drafts: Promise<string | null>[];
+  /** What is shown for each ended stretch until its reading is known: the quick words, as last read. */
+  shown: string[];
+  /** Which ended stretches were cut in the middle of speech: their words run on into the next, with no stop between. */
+  runOn: boolean[];
+  /** The quick words of the stretch still being said. */
+  open: string;
+  /** The recording is over (its last stretch may still be being read: see settled). */
+  ended: boolean;
+  /** Whether what is said is planned ahead (not for words dictated straight into a box). */
+  plans: boolean;
   bytes: number;
   touched: number;
   /** What the page will send with the plan request: asked ahead, the answer must be the one it would get. */
@@ -82,7 +119,9 @@ export class Voice {
   /** What the page shows about voice input: the recognisers that can be chosen, and whether the chosen one's model is there yet. */
   view() {
     const model = this.d.speech.status();
-    return { model, models: this.d.speech.choices?.() ?? [{ ...model, note: '' }] };
+    // `waiting`: what a reading waits for right now when that is not the chosen one (the quick one, read with until
+    // the chosen one's model has arrived).
+    return { model, models: this.d.speech.choices?.() ?? [{ ...model, note: '' }], waiting: this.d.speech.waiting?.() ?? null };
   }
 
   /**
@@ -128,30 +167,56 @@ export class Voice {
     if (!rec) {
       const chosen = this.d.speech.status().id;
       const maxSeconds = SPEECH_MODELS.find((m) => m.id === chosen)?.maxSeconds ?? 25;
-      rec = { cutter: new PauseCutter(maxSeconds), parts: [], texts: [], read: 0, bytes: 0, touched: now, hints: {}, guessed: '', guessing: false };
+      rec = { cutter: this.d.speech.draft ? new PauseCutter(Math.min(maxSeconds, LIVE_MAX_SECONDS), LIVE_EAGER_SECONDS) : new PauseCutter(maxSeconds), runOn: [], parts: [], texts: [], read: 0, drafts: [], shown: [], open: '', ended: false, plans: true, bytes: 0, touched: now, hints: {}, guessed: '', guessing: false };
       this.recordings.set(id, rec);
     }
     rec.touched = now;
     return rec;
   }
 
+  /** Everything said so far, as well as it is known right now: each ended stretch's reading (or its quick words), then the quick words of the one being said. */
+  private live(rec: Recording): string {
+    return this.joined(rec, [...rec.parts.map((_, i) => rec.texts[i] ?? rec.shown[i] ?? ''), rec.open]);
+  }
+
+  /**
+   * The stretches' words as one text. A stretch cut in the middle of speech loses the full stop its reading ends
+   * with: nothing was there ("送信。される" is "送信される").
+   */
+  private joined(rec: Recording, texts: (string | undefined)[]): string {
+    return joinTranscripts(texts.map((t, i) => (rec.runOn[i] && i < texts.length - 1 ? (t ?? '').replace(/[。．.、，,？?！!\s]+$/, '') : t ?? '')));
+  }
+
   /**
    * More of recording `id` (16-bit little-endian mono at SPEECH_SAMPLE_RATE), sent while the human speaks. Each
-   * stretch that a pause has ended is read at once. With `end`, the recording is over: resolves with all that was said.
+   * stretch that a pause has ended is read at once, and the one being said is read as far as it goes: resolves with
+   * `live`, everything said so far (where the recogniser can read that quickly; nothing otherwise).
+   * With `end`, the recording is over: resolves with all that was said. `wait` (milliseconds) is how long that may
+   * wait for the chosen recogniser where a quick one has read the words already; past it the quick words are given,
+   * with `pending`, and settled() gives the better ones once they are known.
    */
-  async hear(id: unknown, body: unknown, end = false): Promise<{ text?: string }> {
+  async hear(id: unknown, body: unknown, end = false, wait?: number): Promise<{ text?: string; live?: string; pending?: boolean }> {
     if (typeof id !== 'string' || !RECORDING_ID.test(id)) throw new HttpError(400, '録音の指定が不正です');
     if (!Buffer.isBuffer(body) || body.length % 2 !== 0) throw new HttpError(400, '録音の形式が不正です');
     const rec = this.recording(id);
+    if (rec.ended) throw new HttpError(409, 'この録音は終わっています');
     rec.bytes += body.length;
     if (rec.bytes > MAX_VOICE_BYTES) {
       this.recordings.delete(id);
       throw new HttpError(413, '録音が長すぎます（5分まで）');
     }
+    const { speech } = this.d;
     const read = (piece: Float32Array) => {
       const at = rec.parts.length;
-      const part = this.d.speech.transcribe(piece);
+      const part = speech.transcribe(piece);
       rec.parts.push(part);
+      rec.runOn[at] = rec.cutter.midSpeech(piece);
+      // Until it is read, the stretch keeps the words it had while it was being said.
+      rec.shown[at] = rec.open;
+      rec.open = '';
+      const draft = !speech.draft ? part : speech.quick?.() ? part : speech.draft(piece);
+      rec.drafts.push(draft);
+      draft.then((text) => { if (text != null && rec.texts[at] === undefined) rec.shown[at] = text; }, () => {});
       part.then((text) => {
         rec.texts[at] = text;
         rec.read++;
@@ -161,17 +226,69 @@ export class Voice {
     for (const piece of rec.cutter.feed(toSamples(body))) read(piece);
     if (!end) {
       this.guess(rec);
-      return {};
+      if (!speech.draft) return {};
+      // The words being said right now. Only one piece of a recording is here at a time (the page sends the next when
+      // this one is answered), so the reading is of everything said up to this moment.
+      const saying = rec.cutter.open();
+      if (saying && saying.length >= LIVE_MIN_SECONDS * SPEECH_SAMPLE_RATE) {
+        const stretch = rec.parts.length;
+        const text = await speech.draft(saying);
+        // The full stop (or question mark) a recogniser puts after words that are not finished would come and go with
+        // every reading.
+        if (text != null && stretch === rec.parts.length && !rec.ended) rec.open = text.replace(/[。．.、，,？?\s]+$/, '');
+      } else if (!saying) rec.open = '';
+      return { live: this.live(rec) };
     }
-    this.recordings.delete(id);
-    if (rec.bytes < MIN_VOICE_BYTES || rec.cutter.peak < SILENCE_PEAK) return { text: '' };
+    rec.ended = true;
+    const done = (answer: { text: string; pending?: boolean }) => {
+      if (!answer.pending) this.recordings.delete(id);
+      return answer;
+    };
+    if (rec.bytes < MIN_VOICE_BYTES || rec.cutter.peak < SILENCE_PEAK) return done({ text: '' });
     const last = rec.cutter.end();
     if (last) read(last);
     // Too little for the cutter to call words (a quick "はい"), yet the microphone was not silent: read all of it, as a
     // recording sent in one piece is.
     else if (!rec.parts.length) read(rec.cutter.all());
+    const all = Promise.all(rec.parts);
+    all.catch(() => {}); // waited for below, or by settled()
     try {
-      return { text: joinTranscripts(await Promise.all(rec.parts)) };
+      if (speech.draft && wait !== undefined && rec.read < rec.parts.length) {
+        const late = Symbol('late');
+        let timer: NodeJS.Timeout | undefined;
+        const first = await Promise.race([all, new Promise<typeof late>((r) => { timer = setTimeout(() => r(late), Math.max(0, wait)); })]);
+        clearTimeout(timer);
+        if (first === late) {
+          // The quick words of what is not read yet (they take a fraction of a second; a stretch that cannot even be
+          // read quickly is waited for after all).
+          const quick = await Promise.all(rec.drafts.map((d, i) => (rec.texts[i] !== undefined ? rec.texts[i]! : d.then((t) => t ?? rec.parts[i]!, () => rec.parts[i]!))));
+          if (rec.read < rec.parts.length) {
+            // Kept for settled() to ask; one that is never asked for is let go soon after it is read (it holds the
+            // whole recording).
+            void all.catch(() => {}).then(() => {
+              setTimeout(() => { if (this.recordings.get(id) === rec) this.recordings.delete(id); }, SETTLED_KEEP_MS).unref();
+            });
+            return done({ text: this.joined(rec, quick), pending: true });
+          }
+        }
+      }
+      return done({ text: this.joined(rec, await all) });
+    } catch (e) {
+      this.recordings.delete(id);
+      throw new HttpError(503, message(e));
+    }
+  }
+
+  /**
+   * Recording `id` has ended with words still being read by the chosen recogniser (hear answered `pending`): resolves
+   * with all that was said, once every stretch is read. Asked once.
+   */
+  async settled(id: unknown): Promise<{ text: string }> {
+    const rec = typeof id === 'string' ? this.recordings.get(id) : undefined;
+    if (!rec?.ended) throw new HttpError(404, 'この録音はもうありません');
+    this.recordings.delete(id as string);
+    try {
+      return { text: this.joined(rec, await Promise.all(rec.parts)) };
     } catch (e) {
       throw new HttpError(503, message(e));
     }
@@ -182,8 +299,8 @@ export class Voice {
    * reply, put its English back), so the answer is there when the page asks. If they go on, it is simply not asked for.
    */
   private guess(rec: Recording): void {
-    if (rec.guessing || rec.cutter.speaking || rec.cutter.quiet < GUESS_AFTER_SECONDS || !rec.parts.length || rec.read < rec.parts.length) return;
-    const text = joinTranscripts(rec.texts).trim();
+    if (!rec.plans || rec.guessing || rec.cutter.speaking || rec.cutter.quiet < GUESS_AFTER_SECONDS || !rec.parts.length || rec.read < rec.parts.length) return;
+    const text = this.joined(rec, rec.texts).trim();
     if (!text || text === rec.guessed) return;
     rec.guessed = text;
     rec.guessing = true;
@@ -218,11 +335,17 @@ export class Voice {
   /**
    * The human is about to speak: fetch the recogniser's model if it is not there yet, load it, and have the AI that
    * will read their words waiting. Returns at once; progress shows through view(). `id` names the recording that
-   * follows (see hear); the rest is what the page will send when it asks for the plan.
+   * follows (see hear); the rest is what the page will send when it asks for the plan. `dictate`: the words go
+   * straight into a box as they are said; no AI reads them, so none is woken and nothing is planned ahead.
    */
-  prepare(input: { id?: unknown; replyTo?: unknown; lastProjectId?: unknown; usual?: unknown } = {}): void {
+  prepare(input: { id?: unknown; replyTo?: unknown; lastProjectId?: unknown; usual?: unknown; dictate?: unknown } = {}): void {
     void this.d.speech.prepare().then(() => this.d.speech.warm(), () => {});
-    if (typeof input.id === 'string' && RECORDING_ID.test(input.id)) this.recording(input.id).hints = { replyTo: input.replyTo, lastProjectId: input.lastProjectId, usual: input.usual };
+    const named = typeof input.id === 'string' && RECORDING_ID.test(input.id);
+    if (input.dictate === true) {
+      if (named) this.recording(input.id as string).plans = false;
+      return;
+    }
+    if (named) this.recording(input.id as string).hints = { replyTo: input.replyTo, lastProjectId: input.lastProjectId, usual: input.usual };
     this.warmHelper(typeof input.replyTo === 'string' && this.rt.core.state.sessions.has(input.replyTo));
   }
 

@@ -6,6 +6,8 @@ import { SPEECH_SAMPLE_RATE, splitAtPauses } from './speech.ts';
 const FRAME = SPEECH_SAMPLE_RATE / 50;
 /** A silence this long ends a stretch (shorter ones are breaths inside a phrase). */
 const PAUSE_SECONDS = 0.6;
+/** Once a stretch has run on for a while (see `eagerAfter`), a breath this long ends it. */
+const SHORT_PAUSE_SECONDS = 0.3;
 /** Silence kept on each side of a stretch, so no word starts or ends cut. */
 const EDGE_SECONDS = 0.2;
 /** Less speech than this in a stretch is a click or a breath, not words. */
@@ -24,11 +26,23 @@ export class PauseCutter {
   private loudest = 0;
   /** The loudest single sample heard (a closed or muted microphone stays near 0). */
   peak = 0;
+  private readonly eager: number;
+  /** The stretches that were cut while words were being said (no pause there: the words run on into the next). */
+  private readonly ranOn = new WeakSet<Float32Array>();
 
-  /** `maxSeconds`: the longest stretch the recogniser reads well; one that runs longer is cut at its quietest moment. */
-  constructor(maxSeconds: number) {
+  /**
+   * `maxSeconds`: the longest stretch the recogniser reads well; one that runs longer is cut at its quietest moment.
+   * `eagerAfterSeconds`: a stretch longer than this ends at a mere breath (SHORT_PAUSE_SECONDS). Where the stretch
+   * being said is read again and again to show its words, that keeps each reading short and lets the words said so
+   * far stand still. Left out: only a real pause ends a stretch.
+   */
+  constructor(maxSeconds: number, eagerAfterSeconds = Infinity) {
     this.max = Math.floor(maxSeconds * SPEECH_SAMPLE_RATE);
+    this.eager = eagerAfterSeconds * SPEECH_SAMPLE_RATE;
   }
+
+  /** Whether stretch `piece` (given out by feed) was cut in the middle of speech, not at a pause. */
+  midSpeech(piece: Float32Array): boolean { return this.ranOn.has(piece); }
 
   /** Samples heard so far. */
   get heard(): number { return this.length; }
@@ -72,7 +86,7 @@ export class PauseCutter {
         if (!this.loud) this.start = Math.max(this.start, from - edge);
         this.loud++;
         this.loudEnd = this.judged;
-      } else if (this.speaking && this.judged - this.loudEnd >= PAUSE_SECONDS * SPEECH_SAMPLE_RATE) {
+      } else if (this.speaking && this.judged - this.loudEnd >= (this.loudEnd - this.start >= this.eager ? SHORT_PAUSE_SECONDS : PAUSE_SECONDS) * SPEECH_SAMPLE_RATE) {
         out.push(this.close(this.loudEnd + edge));
       } else if (this.loud && this.judged - this.loudEnd >= PAUSE_SECONDS * SPEECH_SAMPLE_RATE) {
         this.loud = 0; // a click, long past: not the start of the next stretch
@@ -91,6 +105,14 @@ export class PauseCutter {
     return this.speaking ? this.close(Math.min(this.length, this.loudEnd + Math.floor(EDGE_SECONDS * SPEECH_SAMPLE_RATE))) : null;
   }
 
+  /**
+   * The stretch still open, as far as it has been said (a copy), or null while no words are in it. Read again and
+   * again as it grows, it is what shows the words while they are being said.
+   */
+  open(): Float32Array | null {
+    return this.speaking ? this.buf.slice(this.start, this.length) : null;
+  }
+
   /** Everything heard, as it came. */
   all(): Float32Array {
     return this.buf.slice(0, this.length);
@@ -98,6 +120,7 @@ export class PauseCutter {
 
   private close(at: number, midSpeech = false): Float32Array {
     const piece = this.buf.slice(this.start, at);
+    if (midSpeech) this.ranOn.add(piece);
     this.start = at;
     // Cut in the middle of speech, what follows is words too.
     this.loud = midSpeech && this.loudEnd > at ? Math.ceil(MIN_SPEECH_SECONDS * 50) : 0;

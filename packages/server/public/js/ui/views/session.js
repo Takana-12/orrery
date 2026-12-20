@@ -7,8 +7,9 @@ import { sessionModel, workspacesOf } from '../../logic/selectors.js';
 import { store } from '../../logic/store.js';
 import { missingOf, missingText } from '../../logic/schedules.js';
 import { toolSummary } from '../../logic/text.js';
-import { beginVoice } from '../../logic/voice.js';
+import { dictateChip } from '../dictate.js';
 import { attachments } from '../attachments.js';
+import { copyButton } from '../copy-button.js';
 import { $, autoGrow, el, put, sync } from '../dom.js';
 import { effortPicker } from '../effort-picker.js';
 import { icon } from '../icons.js';
@@ -25,7 +26,11 @@ function messageNode(e, sessionId) {
     const { glyph, line, more } = toolSummary(e.text);
     return el('div', { class: 'msg tool' }, icon(glyph), more ? el('details', {}, el('summary', {}, line), el('pre', {}, more)) : el('div', { class: 'text' }, line));
   }
-  return el('div', { class: `msg ${e.role}` }, head, el('div', {}, e.role === 'assistant' ? el('div', { class: 'text rich' }, richText(e.text, sessionId)) : el('div', { class: 'text' }, e.text), el('div', { class: 'when' }, clock(e.at))));
+  // What the agent wrote can be taken away as it was written (Markdown), with one press next to its time.
+  const reply = e.role === 'assistant';
+  return el('div', { class: `msg ${e.role}` }, head, el('div', {},
+    reply ? el('div', { class: 'text rich' }, richText(e.text, sessionId)) : el('div', { class: 'text' }, e.text),
+    el('div', { class: 'when' }, clock(e.at), reply && copyButton(() => e.text, '返答をMarkdownでコピー', 'msg-copy'))));
 }
 const PR_STATE = { OPEN: 'オープン', MERGED: 'マージ済み', CLOSED: 'クローズ' };
 
@@ -93,8 +98,9 @@ export function sessionView(id) {
   const card = el('div', { class: 'composer' });
   const att = attachments(`s:${id}`, text, card, (m) => { sendErr.textContent = m; });
   const effort = effortPicker({ value: composerChoice(s0), onChange: (value) => store.composerEfforts.set(id, value) });
-  // Voice input for the hand on the mouse: what is said is a reply to this work (holding Space does the same).
-  const speak = el('button', { type: 'button', class: 'quiet ib', title: '音声で返信（Space 長押し）', 'aria-label': '音声で返信', onclick: () => beginVoice('toggle', { replyTo: id }) }, icon('mic'));
+  // Voice for the hand on the mouse: what is said is written into this box while it is said (ui/dictate.js). (Holding
+  // Space speaks a reply through the voice layer, where its English is put back before it is sent.)
+  const speak = dictateChip(`s:${id}`, text);
   card.append(text, el('div', { class: 'bar' }, att.button, speak, effort.node, hint, sendErr, el('span', { class: 'grow' }), send));
   const stepsSlot = el('div', { class: 'steps-slot' }); // the switch between the steps and the record sits on the composer's top right
   const footInner = el('div', { class: 'inner' }, held, att.tray, stepsSlot, card);

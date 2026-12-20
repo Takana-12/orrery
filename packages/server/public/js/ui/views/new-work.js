@@ -4,7 +4,7 @@ import { pickFolder, registerFolder, startWork } from '../../logic/actions.js';
 import { isSendKey, sendKeys } from '../../logic/send-key.js';
 import { defaultChoice, ensureModels, stillValid, usableAgents, usableChoice } from '../../logic/ai.js';
 import { store } from '../../logic/store.js';
-import { beginVoice } from '../../logic/voice.js';
+import { dictateChip } from '../dictate.js';
 import { aiPicker } from '../ai-picker.js';
 import { attachments } from '../attachments.js';
 import { autoGrow, el, put } from '../dom.js';
@@ -207,15 +207,16 @@ export function newWorkForm() {
     prompt.placeholder = where ? `${where}で何をしますか？` : 'ワークスペースを選びましょう';
     envLink.hidden = !p;
     envCount.textContent = p?.envCount ? String(p.envCount) : '';
-    const wtDefault = p?.useWorktree !== false;
+    const wtDefault = p?.useWorktree === true;
     if (wtFor !== `${main()}|${wtDefault}`) { wtFor = `${main()}|${wtDefault}`; wt.setAttribute('aria-pressed', String(wtDefault)); paintWt(); }
     const out = store.state.auth[prov].loggedIn === false;
     start.disabled = out;
     const sig = `${prov}|${JSON.stringify(store.state.auth[prov])}`;
     if (authSlot.dataset.sig !== sig) { authSlot.dataset.sig = sig; put(authSlot, out && loginNotice(prov)); }
   };
-  // Voice input for the hand on the mouse: the same layer that holding Space opens.
-  const speak = el('button', { type: 'button', class: 'quiet ib', title: '音声で頼む（Space 長押し）', 'aria-label': '音声で頼む', onclick: () => beginVoice('toggle') }, icon('mic'));
+  // Voice for the hand on the mouse: what is said is written into this box while it is said (ui/dictate.js). (Holding
+  // Space, or the home screen's sphere, is the other way to speak: there the workspace and the AI are chosen too.)
+  const speak = dictateChip('new', prompt);
   const card = el('div', { class: 'composer' });
   const att = attachments('new', prompt, card, (m) => { err.textContent = m; });
   card.append(prompt,

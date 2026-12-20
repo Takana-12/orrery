@@ -7,6 +7,9 @@
 //       in at the speed it was spoken, read and planned on the way; says how long the wait is once it has ended.
 //       --linger 1.5 goes on listening to silence that long after the last word, as a human slow to let go does;
 //       --abrupt ends 0.2 s after the last word, as a human quick to let go does)
+//   node packages/server/test/voice-live.ts --live [recording.wav ...] (words while they are said: each recording is
+//       fed in at the speed it was spoken, the way the page does it — the next piece goes when the last is answered —
+//       and every change of the words is printed with how far behind the voice it came; no AI is asked)
 // VOICE_MODEL picks the recogniser (an id of SPEECH_MODELS; the default otherwise).
 // Runs under Electron as well (`npx electron packages/server/test/voice-live.ts ...`), which is how the app loads it.
 import { readFileSync } from 'node:fs';
@@ -52,6 +55,58 @@ function readWav(file: string): Float32Array {
 }
 
 let ok = true;
+if (args.includes('--live')) {
+  const core = new ControlCore({ store: new MemoryEventStore() } as never);
+  core.start();
+  const rt = { core, closing: false, notify: () => {}, adapters: {} } as unknown as Runtime;
+  const speech = new ChosenSpeech(process.env.VOICE_MODELS_DIR ?? join(root, '.control-room/models'), () => {}, () => process.env.VOICE_MODEL);
+  await speech.prepare();
+  const voice = new Voice(rt, { speech, assistant: {} as never, accounts: {} as never });
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const toPcm = (piece: Float32Array) => {
+    const b = Buffer.alloc(piece.length * 2);
+    for (let i = 0; i < piece.length; i++) b.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(piece[i]! * 32767))), i * 2);
+    return b;
+  };
+  // Load the recognisers before the clock starts, as opening the layer does.
+  voice.prepare({ id: 'warm', dictate: true });
+  await voice.hear('warm', toPcm(new Float32Array(SPEECH_SAMPLE_RATE).map((_, i) => Math.sin(i / 8) * 0.3)), true);
+  for (const [n, file] of wavs.entries()) {
+    const said = readWav(file);
+    const id = `live-${n}`;
+    voice.prepare({ id, dictate: true });
+    console.log(`
+${file} (${(said.length / SPEECH_SAMPLE_RATE).toFixed(1)} s, ${speech.status().id})`);
+    const began = Date.now();
+    let sent = 0;
+    let shown = '';
+    let turns = 0;
+    let slowest = 0;
+    while (sent < said.length) {
+      // What the microphone has heard by now.
+      const upTo = Math.min(said.length, Math.floor(((Date.now() - began) / 1000) * SPEECH_SAMPLE_RATE));
+      if (upTo <= sent) { await sleep(20); continue; }
+      const asked = Date.now();
+      const r = await voice.hear(id, toPcm(said.subarray(sent, upTo)));
+      sent = upTo;
+      turns++;
+      slowest = Math.max(slowest, Date.now() - asked);
+      if (r.live !== undefined && r.live !== shown) {
+        shown = r.live;
+        console.log(`  ${((Date.now() - began) / 1000).toFixed(2)} s (said up to ${(upTo / SPEECH_SAMPLE_RATE).toFixed(2)} s, read in ${Date.now() - asked} ms): ${shown}`);
+      }
+      await sleep(Math.max(0, 100 - (Date.now() - asked)));
+    }
+    const ended = Date.now();
+    const last = await voice.hear(id, Buffer.alloc(0), true, 400);
+    console.log(`  end +${Date.now() - ended} ms${last.pending ? ' (quick words; better ones on their way)' : ''}: ${last.text}`);
+    if (last.pending) console.log(`  settled +${((await voice.settled(id)), Date.now() - ended)} ms`);
+    console.log(`  ${turns} pieces, the slowest answered in ${slowest} ms`);
+    ok &&= !!last.text;
+  }
+  speech.close();
+  process.exit(ok ? 0 : 1);
+}
 if (stream) {
   const sink = { processSpawned() {}, sessionUpdate() {}, transcript() {}, usage() {}, usageLimits() {}, usageBlocked() {}, saveRaw: () => '', attentionOpen: () => '', attentionAcknowledged() {}, attentionWithdrawn() {} } as unknown as ProviderSink;
   const claude = new ClaudeAdapter(sink);

@@ -980,3 +980,16 @@ test('the written answer is a choice: it goes only while chosen, and a choice ma
   assert.equal(collectAnswers(it).missing, true);
   store.drafts.delete('qa');
 });
+
+test('a command after a cd is a command; a block of cd and commands makes each command runnable', async () => {
+  const { isCdLine } = await import('../public/js/logic/text.js');
+  const { parseMarkdown } = await import('../public/js/logic/markdown.js');
+  assert.equal(looksLikeCommand('cd apps/web && npm run dev'), true);
+  assert.equal(looksLikeCommand('cd apps/web'), false);
+  assert.equal(isCdLine('cd "my app"'), true);
+  const [b] = parseMarkdown('```bash\ncd apps/web\nnpm install\n\n  npm run dev\n```');
+  assert.equal(b.command, null);
+  assert.deepEqual(b.lines, [{ text: 'cd apps/web', command: null, cd: true }, { text: 'npm install', command: 'npm install', cd: false }, { text: '', command: null, cd: false }, { text: '  npm run dev', command: 'npm run dev', cd: false }]);
+  // Not every line a command: an ordinary block.
+  assert.equal(parseMarkdown('```\ncd apps/web\necho hi\n```')[0].lines, undefined);
+});

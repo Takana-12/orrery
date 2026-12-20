@@ -57,7 +57,7 @@ export function stepsOf(r: ReplyReading): HumanStepInput[] {
     ? [{ title: PREP_TITLE[look.update], detail: look.how, command: look.command, after: null, prep: true }]
     : [];
   return [
-    ...r.steps.map((x) => ({ title: x.title, detail: x.detail, command: x.command, after: x.after })),
+    ...r.steps.map((x) => ({ title: x.title, detail: x.detail, command: x.command, ...(x.dir ? { dir: x.dir } : {}), after: x.after })),
     ...prep,
     ...(look ? look.checks.map((c) => ({ title: c.what, detail: c.where, command: null, after: null, check: { update: look.update, how: look.how, command: look.command } })) : []),
   ];

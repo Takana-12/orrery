@@ -25,8 +25,11 @@ export interface ReplyReading {
   agentContinues: boolean;
   /** One per decision the reply leaves to the human (a reply may ask several unrelated things). Empty: nothing asked. */
   questions: ReplyQuestion[];
-  /** What only the human can do. `after`: what has to happen first, if the reply names a precondition. */
-  steps: { title: string; detail: string | null; command: string | null; after: string | null }[];
+  /**
+   * What only the human can do. `after`: what has to happen first, if the reply names a precondition. `dir`: the folder
+   * the reply says to run the command in, as written there.
+   */
+  steps: { title: string; detail: string | null; command: string | null; dir?: string | null; after: string | null }[];
   /** Things to see for oneself after bringing the change in. Null: nothing to look at. */
   look: LookReading | null;
   /**
@@ -72,15 +75,17 @@ export interface NewDomain {
 export interface PreferenceReading {
   newDomains: NewDomain[];
   add: { domainId: string; text: string; scope: 'all' | 'project' }[];
-  /** A section rewritten as a whole; optional for older helper transports. */
+  /** A section rewritten as a whole, only where something new contradicts it; optional for older helper transports. */
   update?: { id: string; text: string | null; domainId: string | null }[];
   /** Ids of preferences already recorded that came up again. */
   reinforce: string[];
+  /** Rules for the workspace the work is in only: they go to its default message, never to the preferences. */
+  workspace?: string[];
 }
 
 /**
  * What the こだわり chat makes of one message: a short reply and the changes to the record. Area fields hold an area's
- * id or the key of one in `newDomains`; `scope` is 'all' or a project's id.
+ * id or the key of one in `newDomains`.
  */
 export interface TuneReading {
   reply: string;
@@ -90,6 +95,8 @@ export interface TuneReading {
   update: { id: string; text: string | null; domainId: string | null }[];
   remove: string[];
   reinforce: string[];
+  /** Rules for one workspace only, for its default message. */
+  workspace?: { projectId: string; text: string }[];
 }
 
 export interface TuneInput {

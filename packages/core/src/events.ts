@@ -36,7 +36,7 @@ export type CoreEvent =
   | { type: 'task.kind'; taskId: string; kind: TaskKind; pinned: boolean }
   | { type: 'task.human_step_done'; taskId: string; index: number; done: boolean }
   /** A step's command started (`ok` null) or ended; while ended and not yet settled, its output is being read. */
-  | { type: 'task.human_step_ran'; taskId: string; index: number; command: string; runId: string; ok?: boolean | null; exitCode?: number | null; outputTail?: string | null }
+  | { type: 'task.human_step_ran'; taskId: string; index: number; command: string; runId: string; ok?: boolean | null; exitCode?: number | null; outputTail?: string | null; dir?: string | null }
   /**
    * What the command's output says is left. done: the step is done, and `steps` follow it. Not done: `steps` (if any)
    * take its place, being what still has to happen instead; with none, the step stays as it was, with the note.

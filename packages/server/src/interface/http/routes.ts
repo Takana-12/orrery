@@ -58,6 +58,11 @@ const ID = '([\\w-]+)';
 const get = (path: string, handle: Route['handle']): Route => ({ method: 'GET', path: new RegExp(`^${path}$`), handle });
 const post = (path: string, handle: Route['handle']): Route => ({ method: 'POST', path: new RegExp(`^${path}$`), handle });
 const provider = (v: string | undefined) => v as 'claude' | 'codex';
+/** Where a command was clicked: the step's place in the list, or what the agent wrote just before it. */
+const commandAt = (body: Record<string, unknown>) => ({
+  ...(Number.isInteger(body.index) ? { index: body.index as number } : {}),
+  ...(typeof body.before === 'string' ? { before: body.before.slice(-1500) } : {}),
+});
 
 export const ROUTES: Route[] = [
   // ---- reading ----
@@ -79,6 +84,7 @@ export const ROUTES: Route[] = [
 
   // ---- the app itself ----
   { method: 'POST', path: /^\/api\/attachments$/, rawLimit: MAX_ATTACHMENT_BYTES, handle: ({ app, query, body }) => app.saveAttachment(query.get('name') ?? '', body) },
+  post('/api/models/(claude|codex)/refresh', async ({ app, params }) => ({ models: await app.listModels(provider(params[0]), { fresh: true }) })),
   post('/api/projects', ({ app, body }) => ({ projectId: app.addProject(String(body.path ?? ''), body.name) })),
   post(`/api/projects/${ID}/rename`, ({ app, params, body }) => ({ name: app.renameProject(params[0]!, String(body.name ?? '')) })),
   post(`/api/projects/${ID}/options`, ({ app, params, body }) => {
@@ -145,7 +151,8 @@ export const ROUTES: Route[] = [
   post(`/api/sessions/${ID}/seen`, ({ app, params }) => (app.markSeen(params[0]!), OK)),
   post(`/api/sessions/${ID}/check`, ({ app, params }) => (void app.runCheck(params[0]!).catch(() => {}), OK)),
   post(`/api/sessions/${ID}/(accept|reopen)`, async ({ app, params }) => (await app.setAccepted(params[0]!, params[1] === 'accept'), OK)),
-  post(`/api/sessions/${ID}/run`, ({ app, params, body }) => app.runForHuman(params[0]!, String(body.command ?? ''), typeof body.runId === 'string' ? body.runId : undefined)),
+  post(`/api/sessions/${ID}/run`, ({ app, params, body }) => app.runForHuman(params[0]!, String(body.command ?? ''), typeof body.runId === 'string' ? body.runId : undefined, typeof body.dir === 'string' ? body.dir : undefined, commandAt(body))),
+  post(`/api/sessions/${ID}/command-dir`, ({ app, params, body }) => app.commandDir(params[0]!, String(body.command ?? ''), commandAt(body))),
   post(`/api/sessions/${ID}/step`, ({ app, params, body }) => app.setStepDone(params[0]!, Number(body.index), body.done !== false)),
   post(`/api/sessions/${ID}/unsend`, ({ app, params }) => (app.cancelDeferred(params[0]!), OK)),
   post(`/api/sessions/${ID}/rename`, ({ app, params, body }) => (app.rename(params[0]!, String(body.title ?? '')), OK)),
@@ -156,7 +163,9 @@ export const ROUTES: Route[] = [
   post('/api/voice/tidy', ({ app, body }) => app.tidyVoice(body ?? {})),
   post('/api/voice/prepare', ({ app, body }) => (app.prepareVoice(body ?? {}), OK)),
   // The recording as it is made, a piece at a time (`end=1` with the last): read while the human is still speaking.
-  { method: 'POST', path: /^\/api\/voice\/hear$/, rawLimit: MAX_VOICE_BYTES, handle: ({ app, query, body }) => app.hearVoice(query.get('id'), body, query.get('end') === '1') },
+  { method: 'POST', path: /^\/api\/voice\/hear$/, rawLimit: MAX_VOICE_BYTES, handle: ({ app, query, body }) => app.hearVoice(query.get('id'), body, query.get('end') === '1', query.has('wait') ? Number(query.get('wait')) || 0 : undefined) },
+  // A recording that ended before the chosen recogniser had read all of it: its words, once they are all read.
+  post('/api/voice/settled', ({ app, body }) => app.settledVoice(body?.id)),
   // ---- side chats ----
   post('/api/chats', ({ app, body }) => ({ chatId: app.startChat(body ?? {}) })),
   post(`/api/chats/${ID}/message`, ({ app, params, body }) => (app.sendChat(params[0]!, String(body.text ?? '')), OK)),

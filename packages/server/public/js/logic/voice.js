@@ -9,9 +9,9 @@
 // store.voice.phase:
 //   off        the layer is closed
 //   listening  the microphone is open (`live` once it really hears); ends when the key is released (mode 'hold') or
-//              when the human says so (mode 'toggle', started from the button)
-//   thinking   the recording is being read, then planned; `text` appears as soon as it is known
-//              (the recording is sent on while the human speaks, so most of the reading is done by then: `feed`)
+//              when the human says so (mode 'toggle', started from the button). The recording is sent on while the
+//              human speaks and each piece is answered with the words so far (`feed`): `text` follows the voice
+//   thinking   the words are planned (they are known already: what was said last may be read a moment more)
 //   review     `tasks` are shown for the human's go (settings.voice.confirm); they may rewrite what each asks, and
 //              change where and who
 //   error      `error` says what went wrong; `text`, if any, can still be taken to the new-work box
@@ -26,19 +26,30 @@ const MIN_SECONDS = 0.4;
 const MIN_PEAK = 0.02;
 /** The server reads at most five minutes; stop a little before. */
 const MAX_SECONDS = 290;
-/** What the microphone has heard is sent on this often while the human speaks. */
-const FEED_MS = 250;
+/**
+ * What the microphone has heard is sent on at most this often while the human speaks. Each piece is answered with the
+ * words so far, and the next piece goes only once that answer is in: the words keep up with the voice as closely as
+ * the recogniser can read, and a slow one is never sent more than it can take.
+ */
+const FEED_MS = 100;
+/**
+ * When the human stops, the recogniser chosen in settings may still be reading what was said last (the quick one has
+ * read it already). It is waited for this long; then the quick words are used.
+ */
+export const SETTLE_WAIT_MS = 400;
 
 let run = 0;
 let mic = null;
 let limit = null;
 let taskKey = 0;
 /**
- * The recording on its way to the server while it is being made: { id, mic, ok, sent, timer }. `sent` is the chain of
- * pieces (each goes after the one before); `ok` turns false when a piece could not be sent, and the whole recording
- * is then sent at the end instead, as it always can be.
+ * The recording on its way to the server while it is being made: { id, mic, ok, sent, timer, busy, onLive }. `sent` is
+ * the chain of pieces (each goes after the one before); `ok` turns false when a piece could not be sent, and the
+ * whole recording is then sent at the end instead, as it always can be. `onLive(text)` is told the words so far.
  */
 let feed = null;
+/** Told when the layer is about to listen: words being dictated into a box (dictation.js) stop first. */
+export const voiceHooks = { begin: null };
 /** Swapped by tests: opens the microphone; says whether it opens without asking. */
 export const voiceIo = { openMic, micGranted };
 /** A microphone opened the moment Space went down, before it is known to be a hold: what is said from then on is kept. */
@@ -70,35 +81,59 @@ export function voiceReplyTargets(keep = '') {
 }
 
 /** A name for one recording, so the server can put its pieces together. */
-const newId = () => globalThis.crypto?.randomUUID?.() ?? `r${Date.now()}-${Math.random().toString(36).slice(2)}`;
+export const newRecordingId = () => globalThis.crypto?.randomUUID?.() ?? `r${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
-/** Send on what the microphone has heard since the last piece (`end`: this is the last one; answers with what was said). */
-function pump(f, end = false) {
+/**
+ * Send on what the microphone has heard since the last piece (`end`: this is the last one; answers with what was
+ * said, waiting at most SETTLE_WAIT_MS for the chosen recogniser where a quick one has read the words already).
+ */
+export function pumpFeed(f, end = false) {
   const pcm = f.mic.take();
   if (!pcm.length && !end) return f.sent;
   f.sent = f.sent.then(async () => {
     if (!f.ok) return null;
-    const r = await upload(`/api/voice/hear?id=${f.id}${end ? '&end=1' : ''}`, pcm);
+    const r = await upload(`/api/voice/hear?id=${f.id}${end ? `&wait=${SETTLE_WAIT_MS}&end=1` : ''}`, pcm);
     if (r.status !== 200) f.ok = false;
+    else if (!end && typeof r.body.live === 'string') f.onLive?.(r.body.live);
     return r;
   });
   return f.sent;
 }
 
-function startFeed(id, m) {
-  if (typeof m.take !== 'function') return;
-  const f = { id, mic: m, ok: true, sent: Promise.resolve(null), timer: null };
-  f.timer = setInterval(() => pump(f), FEED_MS);
+/** Start sending what microphone `m` hears, as recording `id`. Returns the feed (null: this microphone cannot hand over pieces). */
+export function openFeed(id, m, onLive = null) {
+  if (typeof m.take !== 'function') return null;
+  const f = { id, mic: m, ok: true, sent: Promise.resolve(null), timer: null, busy: false, onLive };
+  const tick = () => {
+    if (f.busy) return;
+    f.busy = true;
+    void pumpFeed(f).finally(() => { f.busy = false; });
+  };
+  f.timer = setInterval(tick, FEED_MS);
   f.timer.unref?.();
-  feed = f;
-  pump(f); // what the early microphone kept before the layer opened
+  tick(); // what the early microphone kept before the layer opened
+  return f;
+}
+
+/** Stop sending pieces of feed `f` (its last piece is still the caller's to send: pumpFeed(f, true)). */
+export function closeFeed(f) {
+  if (!f) return;
+  clearInterval(f.timer);
+  f.onLive = null;
+}
+
+function startFeed(id, m, mine) {
+  // The words so far, while they are said. An answer that comes after the human has stopped is not shown.
+  feed = openFeed(id, m, (text) => {
+    if (run === mine && store.voice.phase === 'listening' && text !== store.voice.text) set({ text });
+  });
 }
 
 /** Stop sending pieces. Returns the feed that was running, if any (its last piece is still the caller's to send). */
 function stopFeed() {
   const f = feed;
   feed = null;
-  if (f) clearInterval(f.timer);
+  closeFeed(f);
   return f;
 }
 
@@ -136,18 +171,19 @@ export function coolVoice() {
 export function beginVoice(mode = 'hold', { replyTo = '' } = {}) {
   const opening = takeEarly();
   if (busy()) return shut(opening);
+  voiceHooks.begin?.();
   const mine = ++run;
   store.voice = { ...closed(), phase: 'listening', mode, replyTo: sessionOf(replyTo) ? replyTo : '' };
   store.changed();
   // Wake the recogniser and the AI that reads the words while the human speaks (the recogniser's model is fetched the
   // first time; the layer shows how far along it is). What the plan will be asked with goes along, so the server can
   // plan ahead when the human falls silent.
-  const id = newId();
+  const id = newRecordingId();
   void api('/api/voice/prepare', { id, replyTo: store.voice.replyTo, lastProjectId: remembered('crProject'), usual: usualChoices() });
   (opening ?? voiceIo.openMic()).then((m) => {
     if (run !== mine || store.voice.phase !== 'listening') return void m.cancel();
     mic = m;
-    startFeed(id, m);
+    startFeed(id, m, mine);
     limit = setTimeout(() => endVoice(), MAX_SECONDS * 1000);
     limit.unref?.();
     set({ live: true });
@@ -168,9 +204,9 @@ export async function endVoice() {
   const rec = m.stop();
   if (rec.seconds < MIN_SECONDS || rec.peak < MIN_PEAK) return cancelVoice();
   set({ phase: 'thinking', live: false });
-  // Most of it was read while it was said: only the last stretch is waited for. If the pieces did not get through,
-  // the whole recording is sent now.
-  let heard = f?.ok ? await pump(f, true) : null;
+  // It was read while it was said, and the words are on screen: they stay there. Only what was said last may be
+  // read a moment more. If the pieces did not get through, the whole recording is sent now.
+  let heard = f?.ok ? await pumpFeed(f, true) : null;
   if (run !== mine) return;
   if (heard?.status !== 200) heard = await upload('/api/voice/transcribe', rec.pcm);
   if (run !== mine) return;

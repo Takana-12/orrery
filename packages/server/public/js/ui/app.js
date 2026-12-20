@@ -8,6 +8,7 @@ import { store } from '../logic/store.js';
 import { $, el, sync } from './dom.js';
 import { icon } from './icons.js';
 import { renderRail } from './rail.js';
+import { toggleRail } from './rail-resize.js';
 import { chatRoom, drawChats } from './side-chat.js';
 import { go, render, route, ui } from './shell.js';
 import { drawVoice, mountVoice, voiceKey } from './voice-layer.js';
@@ -100,6 +101,12 @@ function onKey(e) {
   if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'm') {
     e.preventDefault();
     return void openChat(chatRoom());
+  }
+  // Ctrl+B shuts or reopens the rail, from anywhere, even while typing. Held down, it does not flicker.
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'b') {
+    e.preventDefault();
+    if (!e.repeat) toggleRail();
+    return;
   }
   // Ctrl+U usage, Ctrl+H archive, Ctrl+, settings: from anywhere, even while typing.
   const jump = { ',': '#/settings', u: '#/usage', h: '#/archive' }[e.key.toLowerCase()];

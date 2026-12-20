@@ -1,8 +1,9 @@
 // こだわり: one editable prompt per section. Attachment limits and merging belong to the logic/core layers.
-import { addKnowledgeEntry, copyText, markKnowledgeSeen, removeKnowledgeDomain, removeKnowledgeEntry, setKnowledgeDomain, setKnowledgeSettings, updateKnowledgeEntry } from '../../logic/actions.js';
+import { addKnowledgeEntry, markKnowledgeSeen, removeKnowledgeDomain, removeKnowledgeEntry, setKnowledgeDomain, setKnowledgeSettings, updateKnowledgeEntry } from '../../logic/actions.js';
 import { domainClipboard, knowledgeModel, knowledgeUsage, tone } from '../../logic/knowledge.js';
 import { MOD } from '../../logic/platform.js';
 import { store } from '../../logic/store.js';
+import { copyButton } from '../copy-button.js';
 import { $, el, sync } from '../dom.js';
 import { icon } from '../icons.js';
 import { go } from '../shell.js';
@@ -23,20 +24,6 @@ const countNode = (used, max, unit, what) => {
   paintCount(n, used, max, unit, what);
   return n;
 };
-
-/** A button that copies what `text()` gives; its icon turns to a check the moment it is pressed. */
-export function copyButton(text, label) {
-  const b = el('button', { type: 'button', class: 'quiet ib copy', title: label, 'aria-label': label }, icon('copy', 's'));
-  let timer = null;
-  b.addEventListener('click', () => {
-    b.replaceChildren(icon('check', 's'));
-    b.classList.add('done');
-    clearTimeout(timer);
-    timer = setTimeout(() => { b.replaceChildren(icon('copy', 's')); b.classList.remove('done'); }, 1200);
-    copyText(text()).then((ok) => { if (!ok) { clearTimeout(timer); b.replaceChildren(icon('copy', 's')); b.classList.remove('done'); } });
-  });
-  return b;
-}
 
 /** One section, one prompt. Copy keeps the full stored text; attachment alone is capped. */
 function promptEditor(domain, entry, fresh) {

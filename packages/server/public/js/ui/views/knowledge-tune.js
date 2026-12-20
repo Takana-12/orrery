@@ -8,6 +8,7 @@ import { tuneModel } from '../../logic/knowledge.js';
 import { isSendKey, sendKeys } from '../../logic/send-key.js';
 import { store } from '../../logic/store.js';
 import { aiPicker } from '../ai-picker.js';
+import { copyButton } from '../copy-button.js';
 import { $, el, sync } from '../dom.js';
 import { icon } from '../icons.js';
 import { go } from '../shell.js';
@@ -26,7 +27,8 @@ function messageNode(m) {
   if (m.role === 'human') return el('div', { class: 'sc-msg user' }, el('div', { class: 'text' }, m.text));
   return el('div', { class: 'sc-msg ai kt-ai' + (m.failed ? ' failed' : '') },
     m.text && el('div', { class: 'text' }, m.failed && icon('error', 's red'), m.text),
-    m.changes?.length ? el('ul', { class: 'kt-changes' }, m.changes.map(changeRow)) : null);
+    m.changes?.length ? el('ul', { class: 'kt-changes' }, m.changes.map(changeRow)) : null,
+    m.text && !m.failed && el('div', { class: 'sc-foot' }, copyButton(() => m.text, '返答をコピー', 'msg-copy')));
 }
 
 export function knowledgeTuneView() {

@@ -145,6 +145,7 @@ function stub() {
             { kind: 'move', domain: 'その他', text: 'その他のこだわり 1' },
             { kind: 'remove', domain: 'UI・操作感', text: '確認ダイアログを出す。' },
             { kind: 'reinforce', domain: 'UI・操作感', text: '操作したら、確定を待たずにその場で画面を変える。' },
+            { kind: 'workspace', domain: 'orrery', text: 'PRは develop ブランチに向けて出す。' },
           ] },
           { id: 't3', role: 'human', text: 'よろしく', at: NOW - 10 * min },
           { id: 't4', role: 'ai', text: '読み取れませんでした。もう一度送ってください。', at: NOW - 9 * min, changes: [], failed: true },

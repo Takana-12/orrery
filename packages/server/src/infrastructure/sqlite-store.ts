@@ -191,6 +191,12 @@ export class SqliteStore implements EventStore {
     return !!r;
   }
 
+  /** The latest thing the agent wrote in this session that contains `needle`, or null. */
+  agentTextWith(sessionId: string, needle: string): string | null {
+    const r = this.db.prepare("SELECT text FROM transcript WHERE session_id = ? AND role = 'assistant' AND instr(text, ?) > 0 ORDER BY seq DESC LIMIT 1").get(sessionId, needle) as unknown as { text: string } | undefined;
+    return r?.text ?? null;
+  }
+
   stats(): { bytes: number; events: number; transcriptEntries: number; rawPayloads: number } {
     const one = (sql: string): number => Number(Object.values(this.db.prepare(sql).get() as Record<string, unknown>)[0] ?? 0);
     return {

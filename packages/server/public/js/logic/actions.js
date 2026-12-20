@@ -153,7 +153,17 @@ export async function setStep(sessionId, index, done) {
   return r;
 }
 
-export const runCommand = (sessionId, command) => api(`/api/sessions/${sessionId}/run`, { command });
+/** Run a command the agent wrote. `dir`: the folder the human picked; omitted, the server decides where it belongs. */
+export const runCommand = (sessionId, command, dir = null, at = {}) => api(`/api/sessions/${sessionId}/run`, { command, ...at, ...(dir ? { dir } : {}) });
+
+/**
+ * Where a command the agent wrote would run (the folder it belongs in: a leading cd, "apps/web で", what it needs), why,
+ * and the folders that could be picked instead. Resolves null when it cannot be told; the server decides at run time.
+ */
+export async function commandDir(sessionId, command, at = {}) {
+  const r = await api(`/api/sessions/${sessionId}/command-dir`, { command, ...at });
+  return r.status === 200 ? r.body : null;
+}
 
 /**
  * Open a file or folder the agent named, with what this computer opens it with (a relative one is found from the work's
@@ -174,12 +184,12 @@ export const confirmsCommands = () => store.state?.settings?.confirmCommands !==
  * updates the list (the step is done, or what is still needed takes its place), which arrives with its picture.
  * When that finishes the last step, the work is done (the chat is not archived): said in a notice.
  */
-export async function runStep(sessionId, index, command) {
+export async function runStep(sessionId, index, command, dir = null) {
   store.errors.delete(sessionId);
   const runId = `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-  const shown = store.optimistic(stepRunEffect(sessionId, index, command, runId));
+  const shown = store.optimistic(stepRunEffect(sessionId, index, command, runId, dir));
   store.changed();
-  const r = await api(`/api/sessions/${sessionId}/run`, { command, runId });
+  const r = await api(`/api/sessions/${sessionId}/run`, { command, runId, index, ...(dir ? { dir } : {}) });
   if (r.status === 200) shown.confirm();
   else {
     shown.fail();
@@ -389,9 +399,25 @@ export async function copyText(text) {
     await navigator.clipboard.writeText(text);
     return true;
   } catch {
+    // The clipboard API refuses a page that is not focused at that moment; the older copy command still works there.
+    if (copyByCommand(text)) return true;
     store.notice('クリップボードにコピーできませんでした');
     return false;
   }
+}
+function copyByCommand(text) {
+  const box = document.createElement('textarea');
+  box.value = text;
+  box.setAttribute('readonly', '');
+  box.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none';
+  const was = document.activeElement;
+  document.body.append(box);
+  box.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { ok = false; }
+  box.remove();
+  was?.focus?.({ preventScroll: true });
+  return ok;
 }
 
 export const loadStorage = () => api('/api/storage');

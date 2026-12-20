@@ -4,7 +4,11 @@
 
 /** Does this inline code look like a shell command a person would run? */
 const COMMAND = /^(gh|git|npm|pnpm|yarn|npx|node|python|python3|py|pip|uv|docker|docker-compose|vercel|netlify|cargo|make|dotnet|az|aws|gcloud|kubectl|terraform|supabase|firebase|wrangler|flyctl|heroku|deno|bun|go|pytest|ruff|curl|pwsh|powershell|winget|scoop|choco|code)\s+\S/;
-export const looksLikeCommand = (t) => t.length <= 400 && !t.includes('\n') && COMMAND.test(t.trim());
+/** A leading `cd <folder> &&` (or `;`): the command after it is what decides whether it is one. */
+const LEAD_CD = /^cd\s+(?:\/d\s+)?(?:"[^"]+"|'[^']+'|[^\s&;|]+)\s*(?:&&|;)\s*/i;
+export const looksLikeCommand = (t) => t.length <= 400 && !t.includes('\n') && COMMAND.test(t.trim().replace(LEAD_CD, ''));
+/** A line that only moves into a folder (`cd apps/web`), as agents write before the command it is for. */
+export const isCdLine = (t) => /^\s*cd\s+(?:\/d\s+)?(?:"[^"]+"|'[^']+'|[^\s&;|]+)\s*$/i.test(t);
 
 /**
  * The opening of a reply to show in place of the whole (plain text, Markdown marks already removed): up to `max`

@@ -86,6 +86,8 @@ const CMD = '`node -e "console.log(\'MARKER_\'+(6*7))"`';
 try {
   await boot();
   const projB = (await post('/api/projects', { path: fixtureB, name: 'project-b' })).body.projectId as string;
+  // Worktrees are off by default; these runs check that each session works in a folder of its own.
+  await post(`/api/projects/${projB}/options`, { useWorktree: true });
 
   // ---- models ----------------------------------------------------------------------------------
   const codexModels = (await get('/api/models/codex')).models ?? [];

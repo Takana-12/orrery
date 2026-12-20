@@ -19,7 +19,7 @@ export interface Project {
   name: string;
   rootPath: string;
   createdAt: number;
-  /** New work in this project gets a git worktree of its own unless the human says otherwise. Default on. */
+  /** New work in this project gets a git worktree of its own only when the human turns this on. Default off. */
   useWorktree: boolean;
   /** Put at the head of the first message of every new session in this project (after the app-wide one). Empty = none. */
   preamble: string;
@@ -80,6 +80,11 @@ export interface HumanStep {
   detail: string | null;
   /** A command the agent asked the human to run, verbatim, if the step is one. */
   command: string | null;
+  /**
+   * The folder the agent said to run `command` in, as written in its reply (or absolute, when a run of a step decided
+   * it). Null or absent: the folder is worked out when it runs (see command-dir.ts on the server).
+   */
+  dir?: string | null;
   /** What has to happen first, in the agent's words ("テストが通ったら", "after CI is green"). Null: can be done now. */
   after?: string | null;
   /** Set when the step is something to look at once the change is brought in (see HumanCheck). Null: an ordinary step. */
@@ -108,6 +113,8 @@ export interface HumanStepRun {
   outputTail: string | null;
   /** What reading the output concluded, in one or two sentences for the human. */
   note: string | null;
+  /** The folder it ran in (absolute). Absent on runs recorded before this was kept. */
+  dir?: string | null;
 }
 
 /** A step as an agent's reply (or a command's output) describes it, before it is on the list. */
@@ -115,6 +122,7 @@ export interface HumanStepInput {
   title: string;
   detail: string | null;
   command: string | null;
+  dir?: string | null;
   after?: string | null;
   check?: HumanCheck | null;
   prep?: boolean;
@@ -191,7 +199,7 @@ export interface KnowledgeSettings {
   capture: boolean;
   /** Put the preferences that bear on new work at the head of its first message (after the default messages). */
   inject: boolean;
-  /** AI used to record preferences from instructions. Absent in older settings: Claude Haiku. */
+  /** AI used to record preferences from instructions. Absent: Claude Sonnet, low effort (Haiku recorded one-off and project-specific instructions too often). */
   captureAi?: SideChatModel;
   /** AI used in the dedicated preference chat. Absent in older settings: Claude Sonnet. */
   tuneAi?: SideChatModel;

@@ -372,17 +372,17 @@ test('an answer the agent went on from is settled, even when the provider never 
   assert.equal(core.state.items.get(c)!.status, 'expired', 'a crash is not evidence that it arrived');
 });
 
-test('a project uses worktrees by default; the setting is per project and survives a restart', () => {
+test('a project does not use worktrees by default; the setting is per project and survives a restart', () => {
   const { core, store } = setup();
   const a = core.addProject('a', 'C:\work\wt-a');
   const b = core.addProject('b', 'C:\work\wt-b');
-  assert.equal(core.state.projects.get(a)!.useWorktree, true);
-  core.setProjectOptions(a, { useWorktree: false });
   assert.equal(core.state.projects.get(a)!.useWorktree, false);
-  assert.equal(core.state.projects.get(b)!.useWorktree, true);
+  core.setProjectOptions(a, { useWorktree: true });
+  assert.equal(core.state.projects.get(a)!.useWorktree, true);
+  assert.equal(core.state.projects.get(b)!.useWorktree, false);
   const again = setup(store).core;
-  assert.equal(again.state.projects.get(a)!.useWorktree, false);
-  assert.equal(again.state.projects.get(b)!.useWorktree, true);
+  assert.equal(again.state.projects.get(a)!.useWorktree, true);
+  assert.equal(again.state.projects.get(b)!.useWorktree, false);
 });
 
 test("a project leaves approvals to the agent's review by default; the setting is per project and survives a restart", () => {
@@ -392,7 +392,7 @@ test("a project leaves approvals to the agent's review by default; the setting i
   assert.equal(core.state.projects.get(a)!.approvalMode, 'auto');
   core.setProjectOptions(a, { approvalMode: 'ask' });
   assert.equal(core.state.projects.get(a)!.approvalMode, 'ask');
-  assert.equal(core.state.projects.get(a)!.useWorktree, true, 'the worktree option is left alone');
+  assert.equal(core.state.projects.get(a)!.useWorktree, false, 'the worktree option is left alone');
   assert.equal(core.state.projects.get(b)!.approvalMode, 'auto');
   assert.throws(() => core.setProjectOptions(a, { approvalMode: 'yolo' as any }));
   assert.equal(core.state.projects.get(a)!.approvalMode, 'ask');

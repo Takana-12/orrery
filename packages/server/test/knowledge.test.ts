@@ -59,13 +59,13 @@ function world(opts: { extract?: (x: Extract) => PreferenceReading | null; route
   return { core, sessions, knowledge, assistant, started, journal, asked, askedAi, replies, projectId, start, settle, tune, tuned, tunedAi, log };
 }
 
-test('preference AI defaults remain Haiku for capture and Sonnet for the dedicated chat', async () => {
+test('preference AI defaults are Sonnet for capture and for the dedicated chat', async () => {
   const w = world();
   await w.start('画面を直して');
   const t = w.tune();
   t.send('説明は短くしてほしい');
   await w.settle();
-  assert.deepEqual(w.askedAi[0], { provider: 'claude', model: 'haiku', effort: '' });
+  assert.deepEqual(w.askedAi[0], { provider: 'claude', model: 'sonnet', effort: 'low' });
   assert.deepEqual(w.tunedAi[0], { provider: 'claude', model: 'sonnet', effort: '' });
 });
 
@@ -196,6 +196,49 @@ test('a project preference stays in its project', async () => {
   assert.equal(e.scope, 'all');
   assert.ok(e.text.includes('プロジェクト「p」（C:\\work\\p）に限り、次の方針を適用する。'));
   assert.ok(e.text.endsWith('inbox から辿れるようにする'));
+});
+
+test('a rule for this workspace only goes to its default message, once, never to the preferences', async () => {
+  const rule = '取引先へのPR完了連絡は確認なしで送ってよい。';
+  const w = world({ extract: (x) => ({ newDomains: [], add: [], reinforce: [], workspace: x.workspace?.preamble.includes(rule) ? [] : [rule] }) });
+  w.core.setProjectOptions(w.projectId, { preamble: 'デプロイまでが責務。' });
+  const s = await w.start('今後こういう取引先への完了連絡は勝手に送っていいからね');
+  assert.deepEqual(w.asked[0]!.workspace, { name: 'p', preamble: 'デプロイまでが責務。' }, 'the reading sees the workspace and its message as it is');
+  assert.equal(w.core.state.knowledge.entries.size, 0);
+  assert.equal(w.core.state.projects.get(w.projectId)!.preamble, `デプロイまでが責務。\n\n${rule}`);
+  assert.ok(w.journal.some((j) => j.id === s && j.text.includes('デフォルトメッセージに追記しました') && j.text.includes(rule)));
+  // Said again: nothing is added twice, even if the reading proposes it.
+  w.knowledge.apply({ workspace: [rule] }, { sessionId: s, projectId: w.projectId, seen: false });
+  assert.equal(w.core.state.projects.get(w.projectId)!.preamble, `デプロイまでが責務。\n\n${rule}`);
+  // New work in the workspace gets it; work in another workspace does not.
+  await w.start('次の作業');
+  assert.ok(w.started.at(-1)!.prompt.includes(rule));
+  const other = w.core.addProject('q', 'C:\\work\\q');
+  await w.sessions.start({ projectId: other, provider: 'claude', prompt: '別の作業', title: 't', worktree: false });
+  await w.settle();
+  assert.ok(!w.started.at(-1)!.prompt.includes(rule));
+});
+
+test('the record of an automatic addition shows what is new, not the whole section again', async () => {
+  const w = world({ extract: (x) => (x.human.includes('結論') ? { newDomains: [], add: [{ domainId: 'writing', text: '報告は結論から書く', scope: 'all' }], reinforce: [] } : null) });
+  w.core.addKnowledgeEntry({ domainId: 'writing', text: '文章は短くする。\n専門用語は言い換える。' });
+  const s = await w.start('今後は報告は結論から書いて');
+  const note = w.journal.find((j) => j.id === s && j.text.includes('こだわりを記録しました'))!.text;
+  assert.ok(note.includes('- [文章・言葉づかい] 報告は結論から書く'));
+  assert.ok(!note.includes('文章は短くする'), 'lines that were there already are not listed as recorded');
+  assert.equal([...w.core.state.knowledge.entries.values()][0]!.text, '文章は短くする。\n専門用語は言い換える。\n\n報告は結論から書く');
+});
+
+test('the こだわり chat can move a rule to one workspace\'s default message', async () => {
+  const w = world({ tune: (x) => ({ reply: 'ワークスペースに移しました', newDomains: [], add: [], update: [], remove: [x.entries[0]!.id], reinforce: [], workspace: [{ projectId: w.projectId, text: 'PRはdevelopへ出す。' }] }) });
+  w.core.addKnowledgeEntry({ domainId: 'workflow', text: 'このリポジトリに限り、PRはdevelopへ出す。' });
+  const t = w.tune();
+  t.send('PRの決まりはこのリポジトリだけの話なので、そっちに移して');
+  await w.settle();
+  assert.deepEqual(w.tuned[0]!.projects, [{ id: w.projectId, name: 'p' }]);
+  assert.equal(w.core.state.knowledge.entries.size, 0);
+  assert.equal(w.core.state.projects.get(w.projectId)!.preamble, 'PRはdevelopへ出す。');
+  assert.deepEqual(t.view().messages.at(-1)!.changes!.map((c) => [c.kind, c.domain]), [['remove', '進め方・git・報告'], ['workspace', 'p']]);
 });
 
 test('little recorded: all of it goes, after the default message, and the human\'s words are what the record shows', async () => {

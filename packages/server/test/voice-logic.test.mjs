@@ -4,7 +4,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setVoiceSettings } from '../public/js/logic/actions.js';
 import { store } from '../public/js/logic/store.js';
-import { beginVoice, cancelVoice, confirmVoice, coolVoice, dropVoiceTask, endVoice, setVoicePrompt, setVoiceTask, voiceIo, voiceLevel, voiceReplyTargets, voiceToBox, warmVoice } from '../public/js/logic/voice.js';
+import { SETTLE_WAIT_MS, beginVoice, cancelVoice, confirmVoice, coolVoice, dropVoiceTask, endVoice, setVoicePrompt, setVoiceTask, voiceIo, voiceLevel, voiceReplyTargets, voiceToBox, warmVoice } from '../public/js/logic/voice.js';
+import { beginDictation, dictationKey, endDictation, placeWords, toggleDictation } from '../public/js/logic/dictation.js';
 import { micProblem, toPcm16 } from '../public/js/logic/voice-capture.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -437,7 +438,7 @@ test('the recording is sent on while the human speaks; when they stop, only the 
   await until(() => calls.filter((c) => c.path === `/api/voice/hear?id=${id}`).length >= 2);
   assert.ok(calls.filter((c) => c.path.startsWith('/api/voice/hear')).every((c) => c.body.length === 4000));
   await endVoice();
-  assert.equal(calls.filter((c) => c.path === `/api/voice/hear?id=${id}&end=1`).length, 1);
+  assert.equal(calls.filter((c) => c.path === `/api/voice/hear?id=${id}&wait=${SETTLE_WAIT_MS}&end=1`).length, 1, 'the end waits only a moment for a slower recogniser');
   assert.equal(calls.filter((c) => c.path === '/api/voice/transcribe').length, 0, 'nothing is sent twice');
   assert.deepEqual([store.voice.phase, store.voice.text], ['review', 'orreryのバグを直して、それとledgerにテストを足して']);
   const sent = calls.filter((c) => c.path.startsWith('/api/voice/hear')).length;
@@ -468,6 +469,212 @@ test('the recording is sent on while the human speaks; when they stop, only the 
   const n = stopped.length;
   await sleep(600);
   assert.equal(stopped.length, n);
+});
+
+test('the words show while they are said: each piece sent is answered with the words so far', async () => {
+  reset();
+  let n = 0;
+  const calls = server();
+  const plain = globalThis.fetch;
+  // The server reads as the recording grows: every piece is answered with all the words up to it.
+  const LIVE = ['ホーム', 'ホーム画面の', 'ホーム画面のバグを直して'];
+  globalThis.fetch = async (url, init) => (String(url).startsWith('/api/voice/hear?') && !String(url).endsWith('&end=1')
+    ? (calls.push({ path: String(url), body: init.body }), await sleep(5), new Response(JSON.stringify({ live: LIVE[Math.min(n++, LIVE.length - 1)] }), { status: 200 }))
+    : plain(url, init));
+  feedingMic();
+  beginVoice('hold');
+  const seen = new Set();
+  await until(() => (seen.add(store.voice.text), store.voice.text === LIVE[2]));
+  assert.deepEqual([...seen].filter(Boolean), LIVE, 'each reading shows, in order, while the microphone is still open');
+  assert.equal(store.voice.phase, 'listening');
+  // One piece at a time: the next goes only when the last is answered, so a slow recogniser is never flooded.
+  const hears = calls.filter((c) => c.path.startsWith('/api/voice/hear'));
+  assert.ok(hears.length >= 3);
+  await endVoice();
+  assert.equal(store.voice.text, 'orreryのバグを直して、それとledgerにテストを足して', 'the end answers with all that was said');
+  // An answer that arrives after the layer has closed changes nothing.
+  cancelVoice();
+  await sleep(30);
+  assert.equal(store.voice.text, '');
+});
+
+/** A text box as dictation sees it: its text, its cursor, and what the chip shows. */
+function box(value = '', at = value.length) {
+  const b = { value, start: at, end: at, on: false, live: false, there: true, writes: 0 };
+  b.sink = {
+    read: () => ({ value: b.value, start: b.start, end: b.end }),
+    write: (v, caret) => { b.value = v; b.start = b.end = caret; b.writes++; },
+    alive: () => b.there,
+    state: (on, live, settling) => { b.on = on; b.live = live; b.settling = !!settling; },
+  };
+  return b;
+}
+/** A server that reads as the recording grows (`live`, one for each piece), and ends with `last`. */
+function liveServer(live, last, extra = {}) {
+  let n = 0;
+  const calls = server(extra);
+  const plain = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const path = String(url);
+    if (!path.startsWith('/api/voice/hear?') || extra['/api/voice/hear']) return plain(url, init);
+    calls.push({ path, body: init.body });
+    await sleep(5);
+    return new Response(JSON.stringify(path.endsWith('&end=1') ? last : { live: live[Math.min(n++, live.length - 1)] }), { status: 200 });
+  };
+  return calls;
+}
+
+test('dictation writes what is said into the box while it is said, where the cursor was', async () => {
+  reset();
+  const calls = liveServer(['テスト', 'テストを足して'], { text: 'テストを足して。' });
+  feedingMic();
+  const b = box('まず、ね', 3); // the cursor after "まず、"
+  toggleDictation('new', b.sink);
+  assert.deepEqual([b.on, b.live, dictationKey()], [true, false, 'new'], 'the chip shows at once that it listens');
+  await until(() => b.live);
+  assert.deepEqual(calls[0], { path: '/api/voice/prepare', body: { id: calls[0].body.id, dictate: true } }, 'no AI is woken: the words are not planned');
+  await until(() => b.value === 'まず、テストを足してね');
+  assert.equal(b.start, 'まず、テストを足して'.length, 'the cursor follows the words');
+  toggleDictation('new', b.sink);
+  assert.deepEqual([b.on, dictationKey()], [false, ''], 'pressed again, it stops at once');
+  await until(() => b.value === 'まず、テストを足して。ね');
+  assert.equal(calls.filter((c) => c.path === '/api/voice/plan' || c.path === '/api/voice/tidy').length, 0);
+  assert.equal(store.voice.phase, 'off', 'the voice layer never opens');
+});
+
+test('a slower recogniser\'s better words replace the quick ones when they arrive, unless the box was touched', async () => {
+  reset();
+  const calls = liveServer(['ギットハブにプッシュ'], { text: 'ギットハブにプッシュして。', pending: true }, { '/api/voice/settled': [200, { text: 'GitHubにpushして。' }] });
+  feedingMic();
+  const b = box();
+  beginDictation('s:s1', b.sink);
+  await until(() => b.value === 'ギットハブにプッシュ');
+  endDictation();
+  await until(() => b.value === 'GitHubにpushして。');
+  assert.deepEqual(calls.find((c) => c.path === '/api/voice/settled').body, { id: calls[0].body.id });
+
+  // Typed into meanwhile: the box is the human's again, and nothing more is written to it.
+  reset();
+  liveServer(['ギットハブにプッシュ'], { text: 'ギットハブにプッシュして。', pending: true }, { '/api/voice/settled': [200, { text: 'GitHubにpushして。' }] });
+  feedingMic();
+  const c = box();
+  beginDictation('new', c.sink);
+  await until(() => c.value === 'ギットハブにプッシュ');
+  endDictation();
+  c.value = 'ギットハブにプッシュ、あとで';
+  await sleep(80);
+  assert.equal(c.value, 'ギットハブにプッシュ、あとで');
+});
+
+test('dictation ends when the box is sent or goes away, when another box or the voice layer takes the microphone', async () => {
+  reset();
+  liveServer(['テスト'], { text: 'テスト。' });
+  const m = feedingMic();
+  const b = box();
+  beginDictation('new', b.sink);
+  await until(() => b.value === 'テスト');
+  // Sent: the box is empty again. The words still on their way are not written into it.
+  b.value = '';
+  await until(() => !b.on);
+  await sleep(40);
+  assert.deepEqual([b.value, dictationKey(), m.stopped], ['', '', 1]);
+
+  // Another box: the first stops.
+  const first = box();
+  const second = box();
+  beginDictation('new', first.sink);
+  await until(() => first.live);
+  beginDictation('s:s1', second.sink);
+  assert.deepEqual([first.on, second.on, dictationKey()], [false, true, 's:s1']);
+  // The voice layer: dictation stops, the layer listens.
+  await until(() => second.live);
+  beginVoice('toggle');
+  assert.deepEqual([second.on, dictationKey(), store.voice.phase], [false, '', 'listening']);
+  cancelVoice();
+
+  // The box left the screen while the microphone was still opening: it is closed again.
+  const gone = box();
+  beginDictation('new', gone.sink);
+  gone.there = false;
+  const before = m.cancelled;
+  await until(() => m.cancelled > before);
+  endDictation();
+
+  // A microphone that cannot be opened is said, and the chip goes back.
+  reset();
+  server();
+  mic({ refuse: 'NotAllowedError' });
+  const shut = box();
+  beginDictation('new', shut.sink);
+  await until(() => !shut.on);
+  assert.deepEqual(store.notices.map((x) => x.text), ['マイクを使う許可がありません']);
+});
+
+test('dictation never takes text away: a selection stays, a restart is not undone by late words, silence is said', async () => {
+  // Selected text is not typed over by a voice: the words go after it.
+  reset();
+  liveServer(['テスト'], { text: 'テスト。' });
+  feedingMic();
+  const b = box('全部選んだ文', 0);
+  b.end = 6;
+  beginDictation('new', b.sink);
+  await until(() => b.value === '全部選んだ文テスト');
+  endDictation();
+  await until(() => b.value === '全部選んだ文テスト。');
+
+  // Stopped and started again at once: the better words of the first, arriving late, do not write over the second.
+  reset();
+  let settle = () => {};
+  liveServer(['いち'], { text: 'いち。', pending: true });
+  const plain = globalThis.fetch;
+  globalThis.fetch = async (url, init) => (String(url) === '/api/voice/settled'
+    ? (await new Promise((r) => { settle = r; }), new Response(JSON.stringify({ text: '一。' }), { status: 200 }))
+    : plain(url, init));
+  feedingMic();
+  const c = box();
+  beginDictation('new', c.sink);
+  await until(() => c.value === 'いち');
+  endDictation();
+  await until(() => c.value === 'いち。' && c.settling, 'the chip shows that better words are on their way');
+  beginDictation('new', c.sink);
+  assert.equal(c.settling, false);
+  await until(() => c.live);
+  settle();
+  await sleep(40);
+  assert.deepEqual([c.on, dictationKey()], [true, 'new'], 'the second goes on listening');
+  assert.ok(c.value.startsWith('いち。'), 'and what the first wrote is as it was');
+  endDictation();
+  await sleep(40);
+
+  // Nothing heard at all: said, as the voice layer says it.
+  reset();
+  liveServer([''], { text: '' });
+  feedingMic();
+  const q = box('書きかけ');
+  beginDictation('new', q.sink);
+  await until(() => q.live);
+  endDictation();
+  await until(() => store.notices.length === 1);
+  assert.deepEqual([store.notices[0].text, q.value], ['聞き取れませんでした', '書きかけ']);
+
+  // The recogniser's model is still to be fetched: said when the chip is pressed, not left a mystery.
+  reset();
+  store.state.voice = { model: { id: 'sense-voice-small', state: 'downloading', progress: 0.3 }, waiting: null };
+  liveServer([''], { text: 'あとで入る。' });
+  feedingMic();
+  const w = box();
+  beginDictation('new', w.sink);
+  assert.match(store.notices[0].text, /音声認識モデルを準備しています/);
+  await until(() => w.live);
+  endDictation();
+  await until(() => w.value === 'あとで入る。');
+});
+
+test('words are placed with a space only where Latin words would run together', () => {
+  assert.deepEqual(placeWords('まず、', 'テスト', 'ね'), { value: 'まず、テストね', caret: 6 });
+  assert.deepEqual(placeWords('fix', 'the tests', 'now'), { value: 'fix the tests now', caret: 13 });
+  assert.deepEqual(placeWords('READMEを', 'update', ''), { value: 'READMEをupdate', caret: 13 });
+  assert.deepEqual(placeWords('', '', 'x'), { value: 'x', caret: 0 });
 });
 
 test('samples are sent as 16-bit integers, clipped', () => {

@@ -241,11 +241,11 @@ export class ControlCore {
   }
 
   /** A step's command started running (`result` omitted) or ended. False if the step is not (any longer) that command. */
-  humanStepRan(sessionId: string, index: number, command: string, runId: string, result?: { ok: boolean; exitCode: number | null; outputTail: string }): boolean {
+  humanStepRan(sessionId: string, index: number, command: string, runId: string, result?: { ok: boolean; exitCode: number | null; outputTail: string }, dir?: string): boolean {
     const s = this.state.sessions.get(sessionId);
     const t = s && this.state.tasks.get(s.taskId);
     if (t?.humanSteps?.[index]?.command !== command) return false;
-    this.emit({ type: 'task.human_step_ran', taskId: t.id, index, command, runId, ...(result ? { ok: result.ok, exitCode: result.exitCode, outputTail: result.outputTail } : {}) });
+    this.emit({ type: 'task.human_step_ran', taskId: t.id, index, command, runId, ...(result ? { ok: result.ok, exitCode: result.exitCode, outputTail: result.outputTail } : {}), ...(dir ? { dir } : {}) });
     return true;
   }
 

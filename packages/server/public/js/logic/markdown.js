@@ -2,6 +2,7 @@
 // Nothing here produces HTML: raw HTML in the source stays text, and only http(s)/mailto links survive.
 //
 // Blocks:  { type: 'heading', level, inline } | { type: 'para', inline } | { type: 'code', lang, text, command }
+//          (a block of several lines, each a command or a `cd <folder>`, also carries `lines`: [{ text, command, cd }], every line as written)
 //          | { type: 'list', ordered, start, items: [{ checked: true|false|null, blocks }] }
 //          | { type: 'quote', blocks } | { type: 'hr' } | { type: 'table', align, head, rows }
 // Inline:  { t: 'text', v } | { t: 'code', v, command, path } | { t: 'path', v, path } | { t: 'strong'|'em'|'del', c }
@@ -11,7 +12,7 @@
 // written in the prose itself (C:\Users\me\notes.md, ~/work) becomes a 'path' node, with `path` of the same shape.
 //
 // Line breaks inside a paragraph are kept (as 'br'): agents write as in a chat, one thought per line.
-import { barePathAt, looksLikeCommand, pathTarget } from './text.js';
+import { barePathAt, isCdLine, looksLikeCommand, pathTarget } from './text.js';
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([^`\s]*)[^`]*$/;
 const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
@@ -45,7 +46,13 @@ function blocks(lines) {
       i++; // the closing fence (or the end)
       const text = body.join('\n');
       const command = looksLikeCommand(text.trim()) ? text.trim() : null;
-      out.push({ type: 'code', lang: fence[2] || null, text, command, path: command ? null : pathTarget(text) });
+      // Several lines that are all commands or moves into a folder (cd apps/web, then npm run dev): each command can be
+      // run on its own, and the folder it was written for is found from the cd before it when it runs.
+      const rows = body.filter((l) => l.trim());
+      const runs = !command && rows.length >= 2 && rows.length <= 12 && rows.every((l) => isCdLine(l) || looksLikeCommand(l.trim())) && rows.some((l) => !isCdLine(l))
+        ? body.map((l) => ({ text: l.trimEnd(), command: l.trim() && !isCdLine(l) ? l.trim() : null, cd: isCdLine(l) })) // as written: blank lines and indentation stay
+        : null;
+      out.push({ type: 'code', lang: fence[2] || null, text, command, path: command || runs ? null : pathTarget(text), ...(runs ? { lines: runs } : {}) });
       continue;
     }
 

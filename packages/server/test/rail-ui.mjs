@@ -162,11 +162,45 @@ async function verify() {
     assert.equal(await width(), 200);
     await key('HOME');
     assert.equal(await width(), 292);
+
+    // Ctrl+B shuts and reopens the rail in one press each, at the width it had, and works while typing.
+    await drag([330]);
+    assert.equal(await width(), 330);
+    await run(`(() => { const t = document.createElement('textarea'); t.id = 'typing'; document.querySelector('#main').append(t); t.focus(); })()`);
+    await key('B', ['control']);
+    assert.equal(await compact(), true, 'Ctrl+B shuts the rail');
+    assert.equal(await width(), 48);
+    assert.equal(await run('localStorage.getItem("crRailW")'), '48', 'the shut state is kept');
+    assert.equal(await run('localStorage.getItem("crRailExpandedW")'), '330', 'the width to come back to is kept');
+    assert.equal(await run('document.activeElement.id'), 'typing', 'typing keeps its place');
+    assert.equal(await run('document.querySelector("#typing").value'), '', 'nothing is typed');
+    await key('B', ['control']);
+    assert.equal(await compact(), false, 'Ctrl+B reopens the rail');
+    assert.equal(await width(), 330, 'at the width before');
+    await run('document.querySelector("#typing").remove()');
+    // A held key toggles once, not on every repeat.
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'B', modifiers: ['control'] });
+    for (let i = 0; i < 3; i++) win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'B', modifiers: ['control', 'isAutoRepeat'] });
+    win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'B', modifiers: ['control'] });
+    await sleep(80);
+    assert.equal(await compact(), true, 'held Ctrl+B toggles once');
+    await key('B', ['control']);
+    // Focus on something that disappears moves to what stands in its place, both ways.
+    await run('document.querySelector(".tally .home").focus()');
+    await key('B', ['control']);
+    assert.equal(await run('document.activeElement.classList.contains("rail-expand")'), true, 'focus goes to the expand button');
+    await key('B', ['control']);
+    assert.equal(await run('document.activeElement.id'), 'rail-grip', 'focus goes to the grip');
+    assert.equal(await width(), 330);
+    await key('HOME');
+    assert.equal(await width(), 292);
     await drag([200, 168]);
     win.setSize(500, 900);
     await until(() => run('innerWidth === 500'), 'phone width');
     assert.equal(await run('getComputedStyle(document.querySelector(".rail-expand")).display'), 'none');
     assert.notEqual(await run('getComputedStyle(document.querySelector(".rail-scroll")).display'), 'none');
+    await key('B', ['control']);
+    assert.equal(await compact(), true, 'Ctrl+B does nothing at phone width, where the rail has no compact form');
     win.setSize(1280, 900);
     await until(async () => (await width()) === 48, 'compact desktop after phone width');
 

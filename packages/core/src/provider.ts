@@ -109,7 +109,7 @@ export interface ProviderAdapter {
   readonly provider: ProviderId;
   capabilities(): ProviderCapabilities;
   /** Models this provider offers to the logged-in account, straight from the provider. */
-  listModels(): Promise<ModelChoice[]>;
+  listModels(opts?: { fresh?: boolean }): Promise<ModelChoice[]>;
   /** Is the provider's own CLI signed in on this machine? Never reads credentials: asks the official binary. */
   authStatus(): Promise<AuthStatus>;
   /** Start the provider's official sign-in flow. `url`: a page the human must open in a browser (if the provider did not open it itself). */

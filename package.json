@@ -24,6 +24,7 @@
     "test:rail-ui": "electron packages/server/test/rail-ui.mjs",
     "test:ai-picker-ui": "electron packages/server/test/ai-picker-ui.mjs",
     "test:question-ui": "electron packages/server/test/question-ui.mjs",
+    "test:command-dir-ui": "electron packages/server/test/command-dir-ui.mjs",
     "typecheck": "tsc --noEmit",
     "e2e": "node packages/server/test/e2e.ts && node packages/server/test/e2e-supervisors.ts",
     "app": "electron .",

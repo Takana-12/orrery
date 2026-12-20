@@ -141,10 +141,10 @@ export const stepEffect = (sessionId, index, done) => (state) => {
  * A step's command was clicked: it shows as running from this instant. `runId` tells this run from an older one, so the
  * server's later phases (reading its output, settled) are never painted over by this guess.
  */
-export const stepRunEffect = (sessionId, index, command, runId) => (state) => {
+export const stepRunEffect = (sessionId, index, command, runId, dir = null) => (state) => {
   const step = session(state, sessionId)?.task?.humanSteps?.[index];
   if (!step || step.command !== command || step.run?.id === runId) return;
-  step.run = { id: runId, phase: 'running', at: Date.now(), ok: null, exitCode: null, outputTail: null, note: null };
+  step.run = { id: runId, phase: 'running', at: Date.now(), ok: null, exitCode: null, outputTail: null, note: null, dir };
 };
 
 export const settingsEffect = (patch) => (state) => {

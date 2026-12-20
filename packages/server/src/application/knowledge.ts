@@ -22,10 +22,10 @@ const NOTHING: RenderedKnowledge = { text: '', domains: [], dropped: 0 };
 
 /** One change made to the record, as the human is told of it: which kind (one icon each), in which area, and the text. */
 export interface KnowledgeChange {
-  kind: 'domain' | 'add' | 'update' | 'move' | 'remove' | 'reinforce';
-  /** The area's name (for 'domain': the new area's). */
+  kind: 'domain' | 'add' | 'update' | 'move' | 'remove' | 'reinforce' | 'workspace';
+  /** The area's name (for 'domain': the new area's; for 'workspace': the workspace's). */
   domain: string;
-  /** The preference's text (for 'domain': the area's description). */
+  /** The preference's text (for 'domain': the area's description; for 'workspace': what was added to its default message). */
   text: string;
 }
 
@@ -37,7 +37,15 @@ export interface KnowledgeEdit {
   update?: { id: string; text: string | null; domainId: string | null }[];
   remove?: string[];
   reinforce?: string[];
+  /**
+   * Rules for one workspace only. They go to the end of its default message (sent with its new work alone), not to the
+   * preferences, which every piece of work in every workspace gets. Strings: the workspace of the work they were heard in.
+   */
+  workspace?: (string | { projectId: string; text: string })[];
 }
+
+/** The lines of a text, trimmed, without blank ones. */
+const linesOf = (text: string): string[] => text.split('\n').map((l) => l.trim()).filter(Boolean);
 
 export class Knowledge {
   private readonly rt: Runtime;
@@ -84,12 +92,14 @@ export class Knowledge {
     try {
       agentBefore = this.redact(this.rt.store.turnReplies(sessionId, 4000) ?? '');
     } catch {}
-    const choice = { ...(core.state.settings.knowledge.captureAi ?? { provider: 'claude', model: 'haiku', effort: '' }) };
+    const choice = { ...(core.state.settings.knowledge.captureAi ?? { provider: 'claude', model: 'sonnet', effort: 'low' }) };
     this.assistant.queue(
       async () => {
         const k = core.state.knowledge;
         const entries = [...k.entries.values()].map((e) => ({ id: e.id, domainId: e.domainId, text: e.text }));
-        const reading = await this.assistant.extractPreferences({ human: said, agentBefore, domains: this.briefs(), entries, otherDomainId: OTHER_DOMAIN_ID, canAddDomain: k.domains.size < KNOWLEDGE_LIMITS.domains }, choice);
+        const project = core.state.projects.get(s.projectId);
+        const workspace = project ? { name: project.name, preamble: project.preamble ?? '' } : null;
+        const reading = await this.assistant.extractPreferences({ human: said, agentBefore, domains: this.briefs(), entries, otherDomainId: OTHER_DOMAIN_ID, canAddDomain: k.domains.size < KNOWLEDGE_LIMITS.domains, workspace }, choice);
         return { reading, entries };
       },
       (result) => {
@@ -99,13 +109,24 @@ export class Knowledge {
           this.journal.write(sessionId, 'system', '読み取り中にこだわりが編集されたため、自動記録による上書きを見送りました。');
           return;
         }
+        // What the human is told is what is new: a section that grew is not shown whole again.
+        const before = new Map([...core.state.knowledge.entries.values()].map((e) => [e.domainId, new Set(linesOf(e.text))]));
         const changes = this.apply(reading, { sessionId, projectId: s.projectId, seen: false });
         const made = changes.filter((c) => c.kind === 'domain').map((c) => `「${c.domain}」`);
-        const recorded = changes.filter((c) => c.kind === 'add' || c.kind === 'update').map((c) => `- [${c.domain}] ${c.text}`);
+        const recorded = changes
+          .filter((c) => c.kind === 'add' || c.kind === 'update')
+          .flatMap((c) => {
+            const domainId = domainsInOrder(core.state.knowledge).find((d) => d.name === c.domain)?.id;
+            const had = (domainId && before.get(domainId)) || new Set<string>();
+            const fresh = linesOf(c.text).filter((l) => !had.has(l));
+            return (fresh.length ? fresh : ['（言い回しを整えました）']).map((l) => `- [${c.domain}] ${l}`);
+          });
+        const own = changes.filter((c) => c.kind === 'workspace').map((c) => `- ${c.text}`);
         const again = changes.filter((c) => c.kind === 'reinforce').map((c) => `「${c.text.slice(0, 60)}」`);
         const lines: string[] = [];
         if (made.length) lines.push(`こだわりの領域を追加しました: ${made.join(' ')}`);
         if (recorded.length) lines.push(`こだわりを記録しました（設定 → こだわり で編集できます）:\n${recorded.join('\n')}`);
+        if (own.length) lines.push(`このワークスペースだけの決まりとして、デフォルトメッセージに追記しました（ワークスペースの設定で編集できます）:\n${own.join('\n')}`);
         if (again.length) lines.push(`記録済みのこだわりがまた出てきました: ${again.join(' ')}`);
         if (lines.length) this.journal.write(sessionId, 'system', lines.join('\n'));
       },
@@ -191,7 +212,31 @@ export class Knowledge {
       core.reinforceKnowledgeEntry(id, { sessionId: ctx.sessionId });
       out.push({ kind: 'reinforce', domain: name(e.domainId), text: e.text });
     }
+    for (const w of edit.workspace ?? []) {
+      const { projectId, text } = typeof w === 'string' ? { projectId: ctx.projectId, text: w } : w;
+      const added = projectId ? this.addToPreamble(projectId, text) : null;
+      if (added) out.push({ kind: 'workspace', domain: added.name, text: added.text });
+    }
     return out;
+  }
+
+  /**
+   * A rule for one workspace, put at the end of its default message as a paragraph of its own. Nothing when the
+   * workspace is gone or the message already has it. Answers the workspace's name and the text as added.
+   */
+  private addToPreamble(projectId: string, rule: string): { name: string; text: string } | null {
+    const { core } = this.rt;
+    const p = core.state.projects.get(projectId);
+    const text = this.redact(String(rule ?? '')).trim();
+    if (!p || !text) return null;
+    const preamble = (p.preamble ?? '').trim();
+    if (preamble.includes(text)) return null;
+    try {
+      core.setProjectOptions(projectId, { preamble: preamble ? `${preamble}\n\n${text}` : text });
+    } catch {
+      return null;
+    }
+    return core.state.projects.get(projectId)?.preamble?.includes(text) ? { name: p.name, text } : null;
   }
 
   // ---- sending ---------------------------------------------------------------------------------

@@ -2,10 +2,11 @@
 // call it done). Policy lives in the core; this service adds what needs the outside world (agents, folders, queue).
 import { randomBytes } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
-import { basename, resolve } from 'node:path';
+import { basename, isAbsolute, resolve } from 'node:path';
 import { APPROVAL_MODES, composeFirstMessage, type ApprovalMode, type AttentionAnswer, type ProviderId, type Settings } from '#core';
 import type { WorktreeInfo } from '../infrastructure/worktree.ts';
 import { runCommand } from '../infrastructure/shell.ts';
+import { chooseCommandDir, insideRoots, labelOf, lead, trimLead, type DirChoice, type DirOption } from './command-dir.ts';
 import type { Assistant, CommandReading } from './assistant.ts';
 import { HttpError } from './errors.ts';
 import type { Journal } from './journal.ts';
@@ -16,6 +17,12 @@ import { asksForSchedule, scheduleBrief } from './schedule-brief.ts';
 import type { Scheduler } from './scheduler.ts';
 import type { Secrets } from './secrets.ts';
 import type { Workspaces } from './workspaces.ts';
+
+/** Where a command was clicked: one of the human's steps, or the words the agent wrote just before it. */
+export interface CommandAt {
+  index?: number;
+  before?: string;
+}
 
 export interface StartSessionInput {
   projectId: string;
@@ -114,10 +121,10 @@ export class Sessions {
     for (const id of extras) mustProject(rt, id);
     const given = input.title?.trim();
     // A worktree of its own, so that agents working in parallel never edit the same checkout.
-    // The project decides by default (on unless turned off in settings); the new-work screen may say otherwise.
+    // The project decides by default (off unless turned on in settings); the new-work screen may say otherwise.
     const project = rt.core.state.projects.get(input.projectId)!;
     const root = project.rootPath;
-    const wantWorktree = typeof input.worktree === 'boolean' ? input.worktree : project.useWorktree !== false;
+    const wantWorktree = typeof input.worktree === 'boolean' ? input.worktree : project.useWorktree === true;
     const key = `${new Date().toISOString().slice(2, 10).replace(/-/g, '')}-${randomBytes(3).toString('hex')}`;
     let wt: WorktreeInfo | null = null;
     let wtError: string | null = null;
@@ -394,31 +401,89 @@ export class Sessions {
   }
 
   /**
-   * Run a command the agent asked the human to run, in the session's folder, because the human clicked it.
+   * Run a command the agent asked the human to run, because the human clicked it: always in the folder it was written
+   * for (see command-dir.ts), or one the human picked inside the work's folders.
    * Only commands that actually appear in what the agent wrote (or in the human-step list) are accepted.
    * When it is the command of one of the human's open steps, its output is then read for what it leaves: the step is
    * done, or something more is needed (an interactive prompt to answer in a terminal, a login, a fix and a re-run),
    * and the list is updated to say so. The answer comes once that is settled; the steps show each phase meanwhile.
+   * `at`: where it was clicked — the step (`index`), or what the agent wrote just before it (`before`).
    */
-  async runForHuman(sessionId: string, command: string, runId?: string): Promise<{ ok: boolean; exitCode: number | null; output: string; step: { done: boolean; note: string | null; completed: boolean } | null }> {
+  async runForHuman(sessionId: string, command: string, runId?: string, dir?: string, at: CommandAt = {}): Promise<{ ok: boolean; exitCode: number | null; output: string; dir: string; label: string; ran: string; step: { done: boolean; note: string | null; completed: boolean } | null }> {
     const { rt } = this;
     const s = mustSession(rt, sessionId);
+    const cmd = this.agentsCommand(sessionId, command);
+    const t = rt.core.state.tasks.get(s.taskId);
+    const stepIndex = this.stepOf(sessionId, cmd, at.index);
+    if (stepIndex >= 0 && t?.humanSteps?.some((x) => x.run && x.run.phase !== 'settled')) throw new HttpError(409, 'この作業では、別のコマンドを実行しているか、その結果を読んでいるところです');
+    const where = this.whereToRun(sessionId, cmd, { ...at, index: stepIndex });
+    const place = typeof dir === 'string' && dir ? this.pickedDir(sessionId, dir, where) : where;
+    const id = typeof runId === 'string' && /^[\w-]{6,64}$/.test(runId) ? runId : randomBytes(8).toString('hex');
+    const forStep = stepIndex >= 0 && rt.core.humanStepRan(sessionId, stepIndex, cmd, id, undefined, place.dir);
+    // What runs is what the question showed: a leading `cd <dir> &&` that chose the folder is not run again.
+    const r = await runCommand(where.run, place.dir, this.envOf(s));
+    const output = this.d.secrets.redact(r.outputTail);
+    this.d.journal.write(sessionId, 'system', `あなたが実行: ${cmd}（場所: ${place.dir}、終了コード ${r.exitCode ?? '不明'}）\n${output}`);
+    const done = { ok: r.ok, exitCode: r.exitCode, output, dir: place.dir, label: place.label, ran: where.run };
+    if (!forStep) return { ...done, step: null };
+    const now = rt.core.humanStepOfRun(sessionId, id);
+    if (now < 0 || !rt.core.humanStepRan(sessionId, now, cmd, id, { ok: r.ok, exitCode: r.exitCode, outputTail: output }, place.dir)) return { ...done, step: null };
+    const step = await this.settleRun(sessionId, id, cmd, { ok: r.ok, exitCode: r.exitCode, output });
+    return { ...done, step };
+  }
+
+  /** A command the human may run from here: one line, and one the agent wrote (in its reply or in the human's steps). */
+  private agentsCommand(sessionId: string, command: string): string {
+    const s = mustSession(this.rt, sessionId);
     const cmd = String(command ?? '').trim();
     if (!cmd || cmd.length > 2000 || /[\r\n]/.test(cmd)) throw new HttpError(400, '実行できるのは1行のコマンドだけです');
-    const t = rt.core.state.tasks.get(s.taskId);
-    const stepIndex = t?.humanSteps?.findIndex((x) => x.command === cmd && !x.done) ?? -1;
-    if (stepIndex < 0 && !t?.humanSteps?.some((x) => x.command === cmd) && !rt.store.agentWrote(sessionId, cmd)) throw new HttpError(403, 'このコマンドは、この作業でエージェントが書いたものではありません');
-    if (stepIndex >= 0 && t?.humanSteps?.some((x) => x.run && x.run.phase !== 'settled')) throw new HttpError(409, 'この作業では、別のコマンドを実行しているか、その結果を読んでいるところです');
-    const id = typeof runId === 'string' && /^[\w-]{6,64}$/.test(runId) ? runId : randomBytes(8).toString('hex');
-    const forStep = stepIndex >= 0 && rt.core.humanStepRan(sessionId, stepIndex, cmd, id);
-    const r = await runCommand(cmd, s.cwd, this.envOf(s));
-    const output = this.d.secrets.redact(r.outputTail);
-    this.d.journal.write(sessionId, 'system', `あなたが実行: ${cmd}（終了コード ${r.exitCode ?? '不明'}）\n${output}`);
-    if (!forStep) return { ok: r.ok, exitCode: r.exitCode, output, step: null };
-    const at = rt.core.humanStepOfRun(sessionId, id);
-    if (at < 0 || !rt.core.humanStepRan(sessionId, at, cmd, id, { ok: r.ok, exitCode: r.exitCode, outputTail: output })) return { ok: r.ok, exitCode: r.exitCode, output, step: null };
-    const step = await this.settleRun(sessionId, id, cmd, { ok: r.ok, exitCode: r.exitCode, output });
-    return { ok: r.ok, exitCode: r.exitCode, output, step };
+    const t = this.rt.core.state.tasks.get(s.taskId);
+    if (!t?.humanSteps?.some((x) => x.command === cmd) && !this.rt.store.agentWrote(sessionId, cmd)) throw new HttpError(403, 'このコマンドは、この作業でエージェントが書いたものではありません');
+    return cmd;
+  }
+
+  /** The open step this command is for: the one clicked when it is that command, else the first open one with it. */
+  private stepOf(sessionId: string, cmd: string, index?: number): number {
+    const s = mustSession(this.rt, sessionId);
+    const steps = this.rt.core.state.tasks.get(s.taskId)?.humanSteps ?? [];
+    if (typeof index === 'number' && steps[index]?.command === cmd && !steps[index]!.done) return index;
+    return steps.findIndex((x) => x.command === cmd && !x.done);
+  }
+
+  /** A folder the human picked: any folder inside the work's folders (the choices offered are all inside them). */
+  private pickedDir(sessionId: string, dir: string, where: DirChoice): DirOption {
+    const s = mustSession(this.rt, sessionId);
+    const roots = [s.cwd, ...this.alsoIn(s).map((p) => p.rootPath)];
+    const offered = where.options.find((o) => resolve(o.dir) === resolve(dir));
+    if (offered) return offered;
+    let ok = false;
+    try {
+      ok = isAbsolute(dir) && statSync(dir).isDirectory() && insideRoots(resolve(dir), roots.map((r) => resolve(r)));
+    } catch {}
+    if (!ok) throw new HttpError(400, `作業のフォルダの中にあるフォルダだけを選べます: ${dir}`);
+    return { dir: resolve(dir), label: labelOf(resolve(dir), roots) };
+  }
+
+  /**
+   * The folder a command the agent wrote is to run in, why, and the other folders that could be chosen instead
+   * (see command-dir.ts). Asked before running, so the question can say where; running asks it again.
+   */
+  commandDir(sessionId: string, command: string, at: CommandAt = {}): DirChoice {
+    const cmd = this.agentsCommand(sessionId, command);
+    return this.whereToRun(sessionId, cmd, { ...at, index: this.stepOf(sessionId, cmd, at.index) });
+  }
+
+  private whereToRun(sessionId: string, cmd: string, at: CommandAt): DirChoice {
+    const s = mustSession(this.rt, sessionId);
+    const step = typeof at.index === 'number' && at.index >= 0 ? this.rt.core.state.tasks.get(s.taskId)?.humanSteps?.[at.index] : null;
+    // What the agent wrote just before the command, where it was clicked: taken only when the agent really wrote it
+    // (so the same command in an older reply, or twice in one, runs where that one was written). Else the latest reply.
+    const said = typeof at.before === 'string' ? at.before.slice(-1500) : '';
+    const before = said && this.rt.store.agentWrote(sessionId, said.slice(-400) + cmd) ? trimLead(said) : (() => {
+      const text = this.rt.store.agentTextWith?.(sessionId, cmd) ?? null;
+      return text && lead(text, cmd);
+    })();
+    return chooseCommandDir({ command: cmd, roots: [s.cwd, ...this.alsoIn(s).map((p) => p.rootPath)], hint: step?.dir ?? null, before });
   }
 
   /** Read a step's command output and put what it leaves on the human's list. Finishing the last step finishes the task. */

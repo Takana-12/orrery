@@ -53,8 +53,12 @@ const speech = {
   prepare: async () => {},
   warm: () => {},
   transcribe: async (samples) => { heard.push(samples.length); await sleep(700); return SAID; },
+  // The quick reading of words still being said: off (as where its model is not there) until the test turns it on.
+  draft: async () => (drafting ? LIVE : null),
   close: () => {},
 };
+let drafting = false;
+const LIVE = 'オーレリーのホーム画面のバグを';
 const planned = [];
 Assistant.prototype.planVoice = async function (input, choice) {
   planned.push({ input, choice });
@@ -243,8 +247,8 @@ async function verify() {
     await sleep(900);
     await shot('reply-2-sent');
 
-    // The microphone chip of the reply box does the same; the words are corrected right where they are shown.
-    await run('document.querySelector(".session .composer button[aria-label=音声で返信]").click()');
+    // Started to be ended by hand (as "もう一度話す" does), it is the same; the words are corrected right where they are shown.
+    await run(`import('/js/logic/voice.js').then((m) => m.beginVoice('toggle', { replyTo: '${work.id}' }))`);
     await until(async () => (await voice('phase')) === 'listening' && (await voice('live')), 'the microphone (reply button)');
     await sleep(600);
     await run('document.querySelector(".voice-bar .primary").click()');
@@ -304,7 +308,7 @@ async function verify() {
     // Spoken elsewhere: the planner is shown the work going on and decides which part answers it.
     await run('location.hash = "#/"');
     await until(() => run('!!document.querySelector(".home")'), 'home again');
-    await run('document.querySelector("form.new button[aria-label=音声で頼む]").click()');
+    await run('document.querySelector(".home .orbit-mic").click()');
     await until(async () => (await voice('phase')) === 'listening' && (await voice('live')), 'the microphone (home)');
     await sleep(600);
     await run('document.querySelector(".voice-bar .primary").click()');
@@ -321,13 +325,48 @@ async function verify() {
     await until(() => replies.length === 3 && started.length === startedBefore + 1, 'one reply and one new piece of work');
     assert.deepEqual(replies[2], { sessionId: work.id, text: 'それでお願い。' });
 
-    // The microphone chip: the same layer for the hand on the mouse, ended and cancelled with visible buttons.
-    await run('document.querySelector("form.new button[aria-label=音声で頼む]").click()');
+    // The sphere: the same layer for the hand on the mouse, ended and cancelled with visible buttons. With a quick
+    // recogniser at hand, the words show under it while they are said.
+    drafting = true;
+    await run('document.querySelector(".home .orbit-mic").click()');
     await until(async () => (await voice('phase')) === 'listening' && (await voice('live')), 'the microphone (button)');
     assert.equal(await run('document.querySelectorAll(".voice-bar button").length'), 2, 'cancel at the left, done at the right');
+    await until(() => run(`document.querySelector('.voice-text').textContent === ${JSON.stringify(LIVE)} && !document.querySelector('.voice-text').hidden`), 'the words while they are said');
+    assert.equal(await voice('phase'), 'listening', 'the microphone is still open');
+    await shot('live-words');
     key('keyDown', 'Escape');
     key('keyUp', 'Escape');
     await until(async () => (await voice('phase')) === 'off', 'Esc to close');
+    await until(() => run('!document.body.hasAttribute("data-voice")'), 'the layer gone');
+
+    // The microphone chip of a box: what is said is written into that box while it is said. No layer, no plan.
+    const plannedAtDictation = planned.length;
+    const chip = 'form.new .composer button.dictate';
+    await run(`(() => { const b = document.querySelector('form.new textarea'); b.focus(); b.value = 'まず、'; b.dispatchEvent(new Event('input', { bubbles: true })); b.setSelectionRange(3, 3); })()`);
+    assert.equal(await run(`document.querySelector('${chip}').getAttribute('aria-label')`), 'この欄に音声で入力 (Ctrl+Shift+Space)');
+    await click(chip);
+    assert.equal(await run(`document.querySelector('${chip}').getAttribute('aria-pressed')`), 'true', 'the chip shows at once that it listens');
+    await until(() => run(`document.querySelector('form.new textarea').value === ${JSON.stringify(`まず、${LIVE}`)}`), 'the words in the box while they are said');
+    assert.equal(await voice('phase'), 'off', 'the voice layer does not open');
+    assert.equal(await run('document.activeElement === document.querySelector("form.new textarea")'), true, 'the box keeps the keyboard: the send key works while speaking');
+    assert.equal(await run(`document.querySelector('${chip}').classList.contains('live')`), true);
+    await shot('dictate');
+    // Pressed again it stops at once; the chosen recogniser's reading of it all replaces the quick words when it comes.
+    await click(chip);
+    assert.equal(await run(`document.querySelector('${chip}').getAttribute('aria-pressed')`), 'false');
+    await until(() => run(`document.querySelector('form.new textarea').value === ${JSON.stringify(`まず、${SAID}`)}`), 'the better words in the box');
+    assert.equal(await run(`import('/js/logic/store.js').then((m) => m.store.newDraft.prompt)`), `まず、${SAID}`, 'kept as anything typed there is');
+    assert.equal(planned.length, plannedAtDictation, "nothing was planned");
+    // Esc in the box stops it too, and typing takes the box back.
+    await click(chip);
+    await until(() => run(`document.querySelector('${chip}').classList.contains('live')`), 'the microphone (chip, again)');
+    key('keyDown', 'Escape');
+    key('keyUp', 'Escape');
+    await until(() => run(`document.querySelector('${chip}').getAttribute('aria-pressed') === 'false'`), 'Esc to stop dictating');
+    assert.equal(await run('location.hash'), '#/', 'Esc did nothing else');
+    await sleep(1200);
+    await run(`(() => { const b = document.querySelector('form.new textarea'); b.value = ''; b.dispatchEvent(new Event('input', { bubbles: true })); b.blur(); })()`);
+    drafting = false;
 
     // The sphere on home is a microphone too: what lies at its centre (and a little past its edge) is its button.
     await until(() => run('!document.body.hasAttribute("data-voice")'), 'the layer gone');

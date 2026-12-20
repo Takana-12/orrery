@@ -1,4 +1,5 @@
 // A step's command run from Orrery: its output is read, and the human's list says what is left.
+import { resolve } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ControlCore, MemoryEventStore } from '#core';
@@ -60,4 +61,17 @@ test('the last step done by its command finishes the work; without the model, th
   assert.equal(r.step!.done, true);
   assert.equal(r.step!.completed, true);
   assert.deepEqual(t.accepted, [t.id]);
+});
+
+test('two steps with the same command each run in their own folder: the one clicked, not the first', async () => {
+  const t = setup({ done: true, note: null, steps: [] });
+  const cmd = 'node -e "console.log(process.cwd())"';
+  t.core.setHumanSteps(t.id, [{ title: 'core', detail: null, command: cmd, dir: 'packages/core' }, { title: 'server', detail: null, command: cmd, dir: 'packages/server' }]);
+  const r = await t.sessions.runForHuman(t.id, cmd, 'run-second', undefined, { index: 1 });
+  assert.match(r.output, /packages[\\/]server\s*$/);
+  assert.equal(t.steps()[1]!.done, true);
+  assert.equal(t.steps()[0]!.done, false);
+  assert.match(t.steps()[1]!.run!.dir!, /packages[\\/]server$/);
+  // A folder outside the work's folders cannot be picked.
+  await assert.rejects(t.sessions.runForHuman(t.id, cmd, 'run-out', resolve(process.cwd(), '..'), { index: 0 }), /作業のフォルダの中/);
 });

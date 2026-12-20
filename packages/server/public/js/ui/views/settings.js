@@ -7,7 +7,7 @@ import { TRAY } from '../../logic/platform.js';
 import { newlineKeys, SEND_MODES, sendMode, setSendMode } from '../../logic/send-key.js';
 import { newVersionText } from '../../logic/selectors.js';
 import { store } from '../../logic/store.js';
-import { AGENTS, usableAgents } from '../../logic/ai.js';
+import { AGENTS, modelsOf, refreshModels, usableAgents } from '../../logic/ai.js';
 import { aiPicker } from '../ai-picker.js';
 import { $, autoGrow, el, sync } from '../dom.js';
 import { icon } from '../icons.js';
@@ -193,7 +193,7 @@ export function settingsView() {
   // ---- こだわり ----
   // The human's standing preferences: whether they are picked up and sent, and how much is recorded. Edited on their own screen.
   const kset0 = s().knowledge ?? {};
-  const captureAi = aiPicker({ value: kset0.captureAi ?? { provider: 'claude', model: 'haiku', effort: '' }, label: '自動読み取りのAI', onChange: (c) => setKnowledgeSettings({ captureAi: c }) });
+  const captureAi = aiPicker({ value: kset0.captureAi ?? { provider: 'claude', model: 'sonnet', effort: 'low' }, label: '自動読み取りのAI', onChange: (c) => setKnowledgeSettings({ captureAi: c }) });
   const tuneAi = aiPicker({ value: kset0.tuneAi ?? { provider: 'claude', model: 'sonnet', effort: '' }, label: 'AIと整えるのAI', onChange: (c) => setKnowledgeSettings({ tuneAi: c }) });
   const kCapture = toggle('指示からこだわりを記録する', (v) => setKnowledgeSettings({ capture: v }), kset0.capture !== false);
   const kInject = toggle('新しい作業に付ける', (v) => setKnowledgeSettings({ inject: v }), kset0.inject !== false);
@@ -254,6 +254,24 @@ export function settingsView() {
     loadUpd();
   } }, icon('search', 's'), '今すぐ確認');
   const remoteRow = row('GitHub の新しい版', remoteNote, checkBtn);
+  // Model lists are fetched once per launch; this asks every usable agent again so a newly released model appears.
+  const modelsNote = el('small', {}, '新しいモデルが出たときに、再起動せずに一覧へ反映します');
+  const modelsBtn = el('button', { type: 'button', title: '使えるAIに、選べるモデルの一覧を問い合わせ直します', onclick: async () => {
+    const agents = usableAgents();
+    if (!agents.length) { modelsNote.textContent = '使えるAIがありません'; return; }
+    modelsBtn.disabled = true;
+    modelsNote.textContent = '問い合わせています…';
+    const before = new Map(agents.map((p) => [p, new Set((modelsOf(p)?.models ?? []).map((m) => m.id))]));
+    const results = await Promise.all(agents.map(async (p) => ({ p, ok: await refreshModels(p) })));
+    modelsBtn.disabled = false;
+    const parts = results.map(({ p, ok }) => {
+      if (!ok) return `${PROVIDER[p]}: 取得できませんでした`;
+      const list = modelsOf(p)?.models ?? [];
+      const added = list.filter((m) => !before.get(p).has(m.id)).map((m) => m.label);
+      return `${PROVIDER[p]}: ${list.length}件` + (before.get(p).size && added.length ? `（新しく ${added.join('、')}）` : '');
+    });
+    modelsNote.textContent = parts.join(' / ');
+  } }, icon('restore', 's'), '一覧を更新');
   remoteRow.hidden = true;
   const paintRemote = (r) => {
     // A copy whose branch tracks nothing (a private development copy) is never checked: the row is left out.
@@ -345,7 +363,8 @@ export function settingsView() {
       row('テーマ', null, themeSeg),
       canSeeThrough() && row('ウィンドウの透過度', el('small', {}, '0%で透けません。上げるほど、後ろの画面が透けて見えます'), clearRange, clearOut)),
     group('agents',
-      ...agentSwitches.map(({ p, t }) => row(el('span', { class: 'agent-name' }, icon(p, 's'), PROVIDER[p]), null, t))),
+      ...agentSwitches.map(({ p, t }) => row(el('span', { class: 'agent-name' }, icon(p, 's'), PROVIDER[p]), null, t)),
+      row('モデルの一覧', modelsNote, modelsBtn)),
     group('work',
       row('同時に動かす数', queueNote, el('div', { class: 'stepper' }, minus, n, plus)),
       row('空きメモリの下限', memNote, mem, el('span', { class: 'unit' }, 'MB')),
@@ -406,7 +425,7 @@ export function settingsView() {
       const kset = st.settings.knowledge ?? { capture: true, inject: true };
       kCapture.checked = kset.capture !== false;
       kInject.checked = kset.inject !== false;
-      captureAi.set(kset.captureAi ?? { provider: 'claude', model: 'haiku', effort: '' });
+      captureAi.set(kset.captureAi ?? { provider: 'claude', model: 'sonnet', effort: 'low' });
       tuneAi.set(kset.tuneAi ?? { provider: 'claude', model: 'sonnet', effort: '' });
       const ku = knowledgeUsage(st);
       if (ku) {
@@ -416,12 +435,12 @@ export function settingsView() {
       }
       memNote.textContent = `いまの空き ${st.queue.freeMemoryMB} MB・0で無効`;
       noProjects.hidden = st.projects.length > 0;
-      sync(projects, st.projects, (p) => p.id, (p) => `${p.pending ? 'p' : ''}|${p.name}|${p.envCount}|${p.useWorktree !== false}|${p.approvalMode ?? 'auto'}|${p.captureKnowledge !== false}|${p.preamble ?? ''}|${p.description ?? ''}`, (p) => {
+      sync(projects, st.projects, (p) => p.id, (p) => `${p.pending ? 'p' : ''}|${p.name}|${p.envCount}|${p.useWorktree === true}|${p.approvalMode ?? 'auto'}|${p.captureKnowledge !== false}|${p.preamble ?? ''}|${p.description ?? ''}`, (p) => {
         // Being added: shown at once, but its controls wait for the server's project (they need its id).
         if (p.pending) return el('div', { class: 'set-row proj pending', 'aria-busy': 'true' },
           el('div', { class: 'lab' }, el('b', {}, p.name), el('small', { class: 'path', title: p.rootPath }, p.rootPath)),
           el('div', { class: 'ctl' }, icon('running', 's spin')));
-        const wt = toggle(`${p.name} で worktree を使う`, (v) => setProjectWorktree(p.id, v), p.useWorktree !== false);
+        const wt = toggle(`${p.name} で worktree を使う`, (v) => setProjectWorktree(p.id, v), p.useWorktree === true);
         const kc = toggle(`${p.name} でこだわりを記録する`, (v) => setProjectCapture(p.id, v), p.captureKnowledge !== false);
         const approval = picker({ ic: 'shield', label: `${p.name} の承認`, value: p.approvalMode ?? 'auto', options: APPROVAL_OPTS, iconOnly: true, onChange: (v) => setProjectApproval(p.id, v) });
         return el('div', { class: 'set-row proj' },

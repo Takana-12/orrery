@@ -135,7 +135,7 @@ try {
 
   // 8. Commit, then prove the public tree is byte-for-byte master's.
   const version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
-  const subject = msgArg > 0 ? args[msgArg + 1] : `v${version} の更新を反映`;
+  const subject = msgArg >= 0 && args[msgArg + 1] ? args[msgArg + 1] : `v${version} の更新を反映`;
   execFileSync('git', ['commit', '-q', '-F', '-'], { cwd: pub, input: `${subject}\n\n${TRAILER}: ${srcCommit}\n`, stdio: ['pipe', 'ignore', 'pipe'] });
   const pubTree = git(pub, 'rev-parse', 'HEAD^{tree}');
   if (pubTree !== srcTree) fail(`公開用のコミットの中身が ${BRANCH_SRC} と一致しません（${pubTree} ≠ ${srcTree}）。push していません。`);

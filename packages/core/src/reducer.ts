@@ -77,7 +77,7 @@ export function apply(state: CoreState, stored: StoredEvent): CoreState {
       return state;
     }
     case 'project.added':
-      state.projects.set(e.projectId, { id: e.projectId, name: e.name, rootPath: e.rootPath, createdAt: at, useWorktree: true, preamble: '', approvalMode: 'auto', captureKnowledge: true, description: '' });
+      state.projects.set(e.projectId, { id: e.projectId, name: e.name, rootPath: e.rootPath, createdAt: at, useWorktree: false, preamble: '', approvalMode: 'auto', captureKnowledge: true, description: '' });
       return state;
     case 'project.renamed': {
       const p = state.projects.get(e.projectId);
@@ -163,9 +163,10 @@ export function apply(state: CoreState, stored: StoredEvent): CoreState {
     case 'task.human_step_ran': {
       const st = state.tasks.get(e.taskId)?.humanSteps?.[e.index];
       if (!st || st.command !== e.command) return state;
+      const dir = e.dir ?? (st.run?.id === e.runId ? st.run.dir : null) ?? null;
       st.run = e.ok === undefined || e.ok === null
-        ? { id: e.runId, phase: 'running', at, ok: null, exitCode: null, outputTail: null, note: null }
-        : { id: e.runId, phase: 'reading', at: st.run?.id === e.runId ? st.run.at : at, ok: e.ok, exitCode: e.exitCode ?? null, outputTail: e.outputTail ?? null, note: null };
+        ? { id: e.runId, phase: 'running', at, ok: null, exitCode: null, outputTail: null, note: null, dir }
+        : { id: e.runId, phase: 'reading', at: st.run?.id === e.runId ? st.run.at : at, ok: e.ok, exitCode: e.exitCode ?? null, outputTail: e.outputTail ?? null, note: null, dir };
       return state;
     }
     case 'task.human_step_settled': {
@@ -173,7 +174,8 @@ export function apply(state: CoreState, stored: StoredEvent): CoreState {
       const st = t?.humanSteps?.[e.index];
       if (!t?.humanSteps || !st || st.command !== e.command || st.run?.id !== e.runId) return state;
       st.run = { ...st.run, phase: 'settled', note: e.note };
-      const added: HumanStep[] = e.steps.map((x) => ({ ...x, after: x.after ?? null, done: false, run: null }));
+      // What the run leaves is done in the folder it ran in, unless the reading said otherwise.
+      const added: HumanStep[] = e.steps.map((x) => ({ ...x, dir: x.dir ?? (x.command ? st.run?.dir ?? st.dir ?? null : null), after: x.after ?? null, done: false, run: null }));
       if (e.done) {
         st.done = true;
         t.humanSteps.splice(e.index + 1, 0, ...added);

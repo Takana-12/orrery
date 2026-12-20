@@ -45,6 +45,8 @@ export const TUNE_CHANGE = {
   move: { word: '移動', icon: 'next', tone: 'dim' },
   remove: { word: '削除', icon: 'trash', tone: 'red' },
   reinforce: { word: '記録済み', icon: 'check', tone: 'dim' },
+  /** A rule for one workspace, added to its default message instead of the preferences (`domain` is the workspace). */
+  workspace: { word: 'ワークスペースへ', icon: 'folder', tone: 'blue' },
 };
 export const BUSY_WORD = { interrupt: '中断しています…', stop: 'プロセスを終了しています…', cleanup: '残ったプロセスを終了しています…', check: '検証を始めています…', finish: '完了として扱っています…' };
 /** One lamp per strip: the task verdict when there is one, otherwise the session state. */

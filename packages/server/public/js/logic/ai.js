@@ -33,12 +33,26 @@ export const modelsOf = (provider) => lists.get(provider) ?? null;
 export function ensureModels(provider) {
   const have = lists.get(provider);
   if (have && have.status !== 'failed') return have.promise;
-  const entry = { models: [], status: 'loading', promise: null };
+  return askModels(provider, api(`/api/models/${provider}`));
+}
+
+/** Ask the provider again, skipping every cache (a model released since startup appears). Resolves true on success. */
+export async function refreshModels(provider) {
+  const old = lists.get(provider);
+  await askModels(provider, api(`/api/models/${provider}/refresh`, {}), old);
+  return lists.get(provider)?.ok === true;
+}
+
+/** keep: the list shown while asking, so pickers don't go blank mid-refresh (and stay if the refresh fails). */
+function askModels(provider, request, keep = null) {
+  const entry = { models: keep?.status === 'ready' ? keep.models : [], status: keep?.status === 'ready' ? 'ready' : 'loading', promise: null };
   lists.set(provider, entry);
-  entry.promise = api(`/api/models/${provider}`).then((r) => {
+  entry.promise = request.then((r) => {
     // "default" is the agent's own default, which every picker offers as 既定 anyway.
-    if (r.status === 200) entry.models = r.body.models.filter((m) => m.id !== 'default');
-    entry.status = r.status === 200 ? 'ready' : 'failed';
+    entry.ok = r.status === 200;
+    if (entry.ok) entry.models = r.body.models.filter((m) => m.id !== 'default');
+    // A failed refresh keeps the list it already had.
+    entry.status = entry.ok || entry.status === 'ready' ? 'ready' : 'failed';
     store.changed();
     return entry.models;
   });

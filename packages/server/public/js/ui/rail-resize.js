@@ -1,4 +1,5 @@
 // Drag within the normal range, then pull farther left to snap shut. Pull right or use the top button to reopen.
+// Ctrl+B (app.js) shuts and reopens it in one press, keeping the width it had.
 // The compact state and the last expanded width survive reloads; theme-boot.js applies them before first paint.
 const KEY = 'crRailW';
 const EXPANDED_KEY = 'crRailExpandedW';
@@ -12,7 +13,10 @@ const REOPEN_PULL = 24;
 const read = (key) => { try { return Number(localStorage.getItem(key)); } catch { return 0; } };
 const limit = (w) => Math.round(Math.max(MIN, Math.min(w, MAX, innerWidth - MIN_MAIN)));
 let reopen = () => {};
+let toggle = () => false;
 export const expandRail = () => reopen();
+/** Shut the rail to its icon strip, or reopen it at its last width. False where the rail cannot shut (phone width). */
+export const toggleRail = () => toggle();
 
 export function mountRailResize() {
   const grip = document.getElementById('rail-grip');
@@ -39,6 +43,17 @@ export function mountRailResize() {
   };
   reopen = () => { collapsed = false; apply(); save(); };
   const reset = () => { expanded = base; reopen(); };
+  const narrow = matchMedia('(max-width: 560px)'); // the rail sits under the page there and has no compact form
+  toggle = () => {
+    if (narrow.matches) return false;
+    collapsed = !collapsed;
+    apply();
+    save();
+    // Keep the keyboard where the eye is: focus on something just hidden moves to what now stands in its place.
+    const a = document.activeElement;
+    if (a && a !== document.body && !a.getClientRects().length) (collapsed ? a.closest('.rail')?.querySelector('.rail-expand') : grip)?.focus();
+    return true;
+  };
   grip.setAttribute('aria-valuemin', String(COMPACT));
   grip.setAttribute('aria-valuemax', String(MAX));
   apply();

@@ -13,7 +13,7 @@ import type { AssistantModel, HelperModel } from '../src/application/assistant.t
 import { HttpError } from '../src/application/errors.ts';
 import type { Runtime } from '../src/application/runtime.ts';
 import { MAX_VOICE_BYTES, Voice } from '../src/application/voice.ts';
-import { ChosenSpeech, DEFAULT_SPEECH_MODEL, SPEECH_MODELS, SPEECH_SAMPLE_RATE, SherpaSpeech, dropLoop, joinTranscripts, splitAtPauses, tidyTranscript } from '../src/infrastructure/speech.ts';
+import { ChosenSpeech, DEFAULT_SPEECH_MODEL, QUICK_SPEECH_MODEL, SPEECH_MODELS, SPEECH_SAMPLE_RATE, SherpaSpeech, dropLoop, joinTranscripts, splitAtPauses, tidyTranscript } from '../src/infrastructure/speech.ts';
 import { PauseCutter } from '../src/infrastructure/speech-cut.ts';
 import type { Speech, SpeechModel } from '../src/infrastructure/speech.ts';
 import type { VoicePlanInput, VoiceTask, VoiceTidyInput } from '../../provider-shared/src/voice-plan.ts';
@@ -270,7 +270,13 @@ test('speech is cut into the stretches between pauses as it arrives, however it 
   assert.equal(pieces.length, 2);
   assert.ok(pieces.every((x) => secondsOf(x) <= 5));
   assert.ok(Math.abs(pieces.reduce((n, x) => n + x.length, 0) + rest.length - 12 * SPEECH_SAMPLE_RATE) <= 320);
-  assert.equal(joinTranscripts(['直して。', '', 'それと', 'fix the', 'tests']), '直して。それとfix the tests');
+  assert.equal(joinTranscripts(['直して。', '', 'それと', 'fix the', 'tests']), '直して、それとfix the tests');
+  // A recogniser ends every stretch with a full stop, but most stretches end at a breath: the stop stays only where a
+  // sentence does end, and at the very end.
+  assert.equal(joinTranscripts(['今日は3つお願いがあります。', '次に。', 'Unity Runner.', 'のプレイヤーを調整して。', '最後に。', 'Read me.', 'に追記してください。']),
+    '今日は3つお願いがあります。次に、Unity Runnerのプレイヤーを調整して、最後に、Read meに追記してください。');
+  assert.equal(joinTranscripts(['Please update the README.', 'Then open a pull request.']), 'Please update the README. Then open a pull request.');
+  assert.equal(joinTranscripts(['直して。']), '直して。', 'the last stretch keeps what the recogniser gave it');
 });
 
 test('a recording sent while it is made is read stretch by stretch: only the last is left when the human stops', async () => {
@@ -282,7 +288,7 @@ test('a recording sent while it is made is read stretch by stretch: only the las
   assert.equal(t.heard.length, 0, 'still inside the first stretch');
   await t.voice.hear('r1', toPcm(hush(0.4), tone(1)));
   assert.equal(t.heard.length, 1, 'the pause ended it: read while the human goes on');
-  assert.deepEqual(await t.voice.hear('r1', toPcm(tone(0.5), hush(0.1)), true), { text: 'READMEを直して。それとテストも。' });
+  assert.deepEqual(await t.voice.hear('r1', toPcm(tone(0.5), hush(0.1)), true), { text: 'READMEを直して、それとテストも。' });
   assert.equal(t.heard.length, 2);
   assert.ok(Math.abs(secondsOf(t.heard[1]!) - 1.8) < 0.15, `only what was not yet read is read at the end: ${secondsOf(t.heard[1]!)}`);
 
@@ -332,9 +338,9 @@ test('when the human falls silent the plan is made ahead: asked for with the sam
   await t.voice.hear('r2', toPcm(tone(2), hush(1.2)));
   await tick();
   assert.equal(t.asked.length, 1);
-  assert.deepEqual(await t.voice.hear('r2', toPcm(tone(1)), true), { text: 'READMEを直して。それとテストも。' });
-  const both = await t.voice.plan({ text: 'READMEを直して。それとテストも。', lastProjectId: p, usual: {} });
-  assert.equal(both.tasks[0]!.prompt, 'READMEを直して。それとテストも。');
+  assert.deepEqual(await t.voice.hear('r2', toPcm(tone(1)), true), { text: 'READMEを直して、それとテストも。' });
+  const both = await t.voice.plan({ text: 'READMEを直して、それとテストも。', lastProjectId: p, usual: {} });
+  assert.equal(both.tasks[0]!.prompt, 'READMEを直して、それとテストも。');
   assert.equal(t.asked.length, 2);
 
   // A plan made ahead that failed is not kept: the page's own request asks again.
@@ -365,6 +371,125 @@ test('a reply spoken on a piece of work has its English put back ahead, too', as
   assert.deepEqual(await t.voice.hear('r1', Buffer.alloc(0), true), { text: 'プランビでお願い' });
   assert.deepEqual(await t.voice.tidy({ text: 'プランビでお願い', sessionId: s.id }), { text: 'プランBでお願い' });
   assert.equal(t.tidied.length, 1, 'asked once');
+});
+
+test('the words go back to the page while they are said: the stretch being said is read again as it grows', async () => {
+  const t = setup();
+  // A quick recogniser that says how much it was given, and a chosen one that takes its time.
+  const drafts: number[] = [];
+  t.speech.draft = async (samples) => (drafts.push(secondsOf(samples)), `下書き${secondsOf(samples).toFixed(1)}。`);
+  let settle: ((text: string) => void)[] = [];
+  t.speech.transcribe = (samples) => (t.heard.push(samples), new Promise((r) => settle.push(r)));
+  t.voice.prepare({ id: 'r1', dictate: true });
+
+  assert.deepEqual(await t.voice.hear('r1', toPcm(hush(0.3), tone(0.3))), { live: '' }, 'a syllable is not read yet: a recogniser makes a word up from it');
+  assert.deepEqual(drafts, []);
+  assert.deepEqual(await t.voice.hear('r1', toPcm(tone(0.7))), { live: '下書き1.2' }, 'the full stop of words still being said is left out');
+  assert.deepEqual(await t.voice.hear('r1', toPcm(tone(1))), { live: '下書き2.2' }, 'read again from its start, with what was added');
+  assert.equal(t.heard.length, 0, 'the chosen recogniser reads nothing until a pause ends the stretch');
+
+  // A pause ends the stretch: it keeps its quick words until the chosen recogniser has read it.
+  const closed = await t.voice.hear('r1', toPcm(hush(0.7)));
+  assert.equal(t.heard.length, 1);
+  assert.match(closed.live!, /^下書き2\.[24]/);
+  await tick();
+  assert.equal((await t.voice.hear('r1', toPcm(hush(0.1)))).live, '下書き2.4。', 'the quick reading of the whole stretch, until the better one is there');
+  settle[0]!('READMEを直します。');
+  await tick();
+  assert.equal((await t.voice.hear('r1', toPcm(tone(1)))).live, 'READMEを直します。下書き1.2', 'the chosen recogniser\'s words take their place; the next stretch follows');
+  assert.equal(t.asked.length, 0, 'dictated words are not planned ahead');
+
+  // The end does not wait long for the chosen recogniser: the quick words are given, the better ones afterwards.
+  const end = await t.voice.hear('r1', toPcm(tone(0.5)), true, 20);
+  assert.deepEqual(end, { text: 'READMEを直します。下書き1.7。', pending: true });
+  assert.equal(await status(t.voice.hear('r1', toPcm(tone(1)))), 409, 'a recording that has ended takes no more');
+  const better = t.voice.settled('r1');
+  settle[1]!('それとテストも。');
+  assert.deepEqual(await better, { text: 'READMEを直します。それとテストも。' });
+  assert.equal(await status(t.voice.settled('r1')), 404, 'given once');
+  assert.equal(await status(t.voice.settled('nothing')), 404);
+
+  // Read in time, the end is simply the end; and asked without a limit, it waits as it always did.
+  settle = [];
+  await t.voice.hear('r2', toPcm(tone(1.5)));
+  const waited = t.voice.hear('r2', Buffer.alloc(0), true, 5000);
+  await tick();
+  settle[0]!('プランBで。');
+  assert.deepEqual(await waited, { text: 'プランBで。' });
+  assert.equal(await status(t.voice.settled('r2')), 404, 'nothing is kept of a recording that was read in time');
+});
+
+test('where the chosen recogniser is the quick one, a stretch is read once; without a quick one, the page is told nothing while speaking', async () => {
+  const t = setup();
+  const drafts: Float32Array[] = [];
+  t.speech.draft = async (samples) => (drafts.push(samples), '下書き。');
+  t.speech.quick = () => true;
+  t.speech.transcribe = async (samples) => (t.heard.push(samples), 'テストを足して。');
+  await t.voice.hear('r1', toPcm(tone(1.5)));
+  assert.equal(drafts.length, 1, 'the stretch being said');
+  assert.deepEqual(await t.voice.hear('r1', toPcm(hush(0.7))), { live: '下書き' }, 'the words it had while it was said stay until it is read');
+  await tick();
+  assert.deepEqual(await t.voice.hear('r1', toPcm(hush(0.1))), { live: 'テストを足して。' });
+  assert.deepEqual([drafts.length, t.heard.length], [1, 1], 'the ended stretch is not read a second time');
+  assert.deepEqual(await t.voice.hear('r1', Buffer.alloc(0), true, 400), { text: 'テストを足して。' });
+
+  // A quick recogniser whose model is not here yet answers null: nothing shows, nothing breaks.
+  t.speech.draft = async () => null;
+  t.speech.quick = () => false;
+  assert.deepEqual(await t.voice.hear('r2', toPcm(tone(1.5))), { live: '' });
+  assert.deepEqual(await t.voice.hear('r2', Buffer.alloc(0), true, 0), { text: 'テストを足して。' }, 'with no quick words to give, the end waits for the reading');
+
+  const plain = setup();
+  assert.deepEqual(await plain.voice.hear('r1', toPcm(tone(1.5))), {});
+});
+
+test('the quick recogniser reads while the chosen one\'s model is still on its way', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'orrery-voice-'));
+  const file = Buffer.from('model');
+  const model = (id: string): SpeechModel => ({ id, label: id, repo: 'who/what', revision: 'abc', files: [{ name: 'm.onnx', bytes: file.length }], config: () => ({}), maxSeconds: 25, note: '' });
+  let release = () => {};
+  const held = new Promise<void>((r) => { release = r; });
+  const fetched: string[] = [];
+  const fetchFake = (async (url: string) => {
+    fetched.push(String(url));
+    if (fetched.length > 1) await held;
+    return new Response(file, { status: 200 });
+  }) as unknown as typeof fetch;
+  let chosen = 'slow';
+  const speech = new ChosenSpeech(root, () => {}, () => chosen, { models: [model(QUICK_SPEECH_MODEL), model('slow')], fetch: fetchFake });
+  assert.equal(await speech.draft(new Float32Array(16000)), null, 'no quick words before its model is here, and no waiting for it');
+  await speech.prepare();
+  assert.equal(fetched.length, 2, 'the quick one first: a reading can be made as soon as it is here; then the chosen one');
+  assert.deepEqual([speech.status().id, speech.status().state, speech.waiting()?.id, speech.waiting()?.state, speech.quick()], ['slow', 'downloading', QUICK_SPEECH_MODEL, 'ready', true]);
+  release();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual([speech.status().state, speech.waiting(), speech.quick()], ['ready', null, false], 'once it has arrived the chosen one reads');
+  chosen = QUICK_SPEECH_MODEL;
+  assert.deepEqual([speech.waiting(), speech.quick()], [null, true]);
+  speech.close();
+});
+
+test('a stretch read while it is said ends at a breath once it has run on, and a cut in mid-speech leaves no full stop', async () => {
+  // Only a real pause ends a stretch by default; told to be eager, a breath does once the stretch is long enough.
+  const said = [tone(3.5), hush(0.4), tone(1), hush(0.4), tone(1)];
+  const calm = new PauseCutter(25);
+  assert.equal(said.flatMap((p) => calm.feed(p)).length, 0);
+  const eager = new PauseCutter(25, 3);
+  const cut = said.flatMap((p) => eager.feed(p));
+  assert.equal(cut.length, 1, 'the long stretch ends at the breath; the short one after it does not');
+  assert.ok(Math.abs(secondsOf(cut[0]!) - 3.7) < 0.1);
+  assert.equal(eager.midSpeech(cut[0]!), false);
+
+  // Said without a breath for longer than is read at once: cut where it is quietest, and the words run on.
+  const t = setup();
+  t.speech.draft = async () => '下書き';
+  const says = ['送信。', 'されるようにして。', 'テストも。'];
+  t.speech.transcribe = async (samples) => (t.heard.push(samples), says[t.heard.length - 1] ?? '');
+  await t.voice.hear('r1', toPcm(tone(10.5)));
+  assert.equal(t.heard.length, 1, 'ten seconds without a breath');
+  await t.voice.hear('r1', toPcm(tone(3), hush(0.4)));
+  assert.equal(t.heard.length, 2, 'a breath ends what followed');
+  assert.deepEqual(await t.voice.hear('r1', toPcm(tone(1)), true), { text: '送信されるようにして、テストも。' });
 });
 
 test('a long recording is cut at its quietest moments, losing nothing', () => {

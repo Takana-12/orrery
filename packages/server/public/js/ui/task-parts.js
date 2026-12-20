@@ -1,6 +1,6 @@
 // Parts of a piece of work that several screens show: commands the agent asked for, the human's own steps,
 // and the verdict on the work with its evidence.
-import { act, finishChecks, finishSteps, openPath, reportCommand, runCommand, runStep, setStep } from '../logic/actions.js';
+import { act, commandDir, finishChecks, finishSteps, openPath, reportCommand, runCommand, runStep, setStep } from '../logic/actions.js';
 import { clock, fullStamp } from '../logic/format.js';
 import { parseMarkdown } from '../logic/markdown.js';
 import { store } from '../logic/store.js';
@@ -36,7 +36,7 @@ export const workspaceTag = (s) => s.projectName ? el('span', { class: 'ws', tit
 export const doneButton = (s, cls = '') => el('button', { class: cls || null, title: 'この作業を完了にして片付ける（いつでも戻せます）', disabled: !!s.busyWith, onclick: () => finishWork(s) }, icon('check', 's'), '完了にする');
 
 /** A button that hands what a command did to the agent, so it can carry on (or fix what failed). */
-function tellAgent(sessionId, command, ok, exitCode, output) {
+function tellAgent(sessionId, command, ok, exitCode, output, ...more) {
   const told = el('span', { class: 'note' });
   const tell = el('button', { class: ok ? '' : 'primary', onclick: async () => {
     tell.disabled = true;
@@ -44,33 +44,72 @@ function tellAgent(sessionId, command, ok, exitCode, output) {
     const m = await reportCommand(sessionId, command, exitCode, output);
     told.textContent = m.status !== 200 ? (m.body.error || '送れませんでした') : m.body.deferred ? 'いまの作業が終わったら届きます。' : 'エージェントに伝えました。';
   } }, icon('send', 's'), ok ? '結果をエージェントに伝える' : '失敗をエージェントに伝えて直してもらう');
-  return el('div', { class: 'acts' }, tell, told);
+  return el('div', { class: 'acts' }, tell, ...more, told);
 }
 
-/** Run a command the agent wrote in its reply (not one of the human's steps). The result appears under `host`. */
-async function runAndShow(sessionId, command, btn, host) {
+/**
+ * A folder a command ran in, as the human knows it: relative to the work's folder when inside it. The full path is in
+ * the title.
+ */
+export function folderLabel(dir, cwd) {
+  if (!dir) return null;
+  const norm = (p) => String(p).replace(/\\/g, '/').replace(/\/+$/, '');
+  const d = norm(dir);
+  const c = cwd ? norm(cwd) : '';
+  const same = (a, b) => (/^[a-z]:/i.test(a) ? a.toLowerCase() === b.toLowerCase() : a === b);
+  if (c && same(d, c)) return '作業フォルダ';
+  if (c && same(d.slice(0, c.length + 1), `${c}/`)) return d.slice(c.length + 1);
+  return dir;
+}
+/** Where a command ran, quietly: a folder mark and its name. */
+const ranIn = (dir, cwd) => dir && el('span', { class: 'ran-in', title: `実行した場所: ${dir}` }, icon('folder', 's'), `${folderLabel(dir, cwd)} で実行`);
+
+/**
+ * Run a command the agent wrote in its reply (not one of the human's steps). The result appears under `host`.
+ * `at`: where it was written (what the agent wrote just before it), so it runs in the folder that place says.
+ * `ask`: show the question even when it is turned off (the human wants to pick the folder).
+ */
+async function runAndShow(sessionId, command, btn, host, at = {}, ask = false) {
   const sess = sessionOf(sessionId);
-  if (!sess || !(await confirmCommand({ command, cwd: sess.cwd, title: sess.taskTitle, forStep: false }))) return;
+  if (!sess) return;
+  const ok = await confirmCommand({ command, cwd: sess.cwd, title: sess.taskTitle, forStep: false, where: commandDir(sessionId, command, at), ask });
+  if (!ok) return;
   btn.disabled = true;
   host.parentElement?.querySelector(':scope > .run-result')?.remove();
   const box = el('div', { class: 'run-result' }, icon('running', 's spin'), ' 実行中…');
   host.after(box);
-  const r = await runCommand(sessionId, command);
+  const r = await runCommand(sessionId, command, ok.dir, at);
   btn.disabled = false;
   if (r.status !== 200) return void put(box, icon('fail', 's red'), ' ', r.body.error || `実行できませんでした (${r.status})`);
-  const { ok, exitCode, output } = r.body;
-  box.className = `run-result ${ok ? 'ok' : 'ng'}`;
-  put(box, el('div', { class: 'run-head' }, icon(ok ? 'check' : 'fail', `s ${ok ? 'green' : 'red'}`), el('strong', {}, ok ? '成功しました' : `失敗しました（終了コード ${exitCode ?? '不明'}）`)),
-    output && el('pre', {}, output), tellAgent(sessionId, command, ok, exitCode, output));
+  const { ok: good, exitCode, output } = r.body;
+  box.className = `run-result ${good ? 'ok' : 'ng'}`;
+  put(box, el('div', { class: 'run-head' }, icon(good ? 'check' : 'fail', `s ${good ? 'green' : 'red'}`), el('strong', {}, good ? '成功しました' : `失敗しました（終了コード ${exitCode ?? '不明'}）`), ranIn(r.body.dir, sess.cwd)),
+    output && el('pre', {}, output), tellAgent(sessionId, command, good, exitCode, output,
+      el('button', { type: 'button', title: '実行する場所を選んで、もう一度実行します', onclick: () => runAndShow(sessionId, command, btn, host, at, true) }, icon('folder', 's'), '場所を選んで再実行')));
+}
+
+/**
+ * The reply being drawn (by richText), so each command in it knows what was written just before it — the same
+ * command twice, or in an older reply, then runs where that one was written. Drawing is synchronous.
+ */
+let drawing = null;
+function writtenBefore(command) {
+  if (!drawing) return {};
+  const n = drawing.seen.get(command) ?? 0;
+  drawing.seen.set(command, n + 1);
+  let i = -1;
+  for (let k = 0, from = 0; k <= n; k++, from = i + command.length) if ((i = drawing.text.indexOf(command, from)) < 0) break;
+  return i < 0 ? {} : { before: drawing.text.slice(Math.max(0, i - 1500), i) };
 }
 
 /** A command as something to click. Clicking runs it (after the question, unless that was turned off); it never opens anything. */
 export function cmdButton(sessionId, command, run = null) {
-  const b = el('button', { type: 'button', class: 'cmd', title: 'クリックで、この作業のフォルダで実行します' }, command);
+  const at = run ? {} : writtenBefore(command);
+  const b = el('button', { type: 'button', class: 'cmd', title: 'クリックで実行します。書かれた場所に合うフォルダ（cd の行き先、「〜で実行」と書かれたフォルダ、なければ作業フォルダ）に移動してから実行します' }, command);
   b.addEventListener('click', (e) => {
     e.stopPropagation(); // a command inside something clickable (a step that opens its work) only runs
     if (run) return run(b);
-    runAndShow(sessionId, command, b, b.closest('.md > *, .msg, li, .ticket, .steps') ?? b);
+    runAndShow(sessionId, command, b, b.closest('.md > *, .msg, li, .ticket, .steps') ?? b, at);
   });
   return b;
 }
@@ -95,8 +134,9 @@ const clickablePath = (target, sid) => !!target && (!target.relative || !!sid);
 /** A step's command: asked about, then run; what it left is read on the server and arrives as the updated list. */
 function stepCommand(sess, index, st) {
   const b = cmdButton(sess.id, st.command, async () => {
-    if (!(await confirmCommand({ command: st.command, cwd: sess.cwd, title: sess.taskTitle, forStep: true }))) return;
-    runStep(sess.id, index, st.command);
+    const ok = await confirmCommand({ command: st.command, cwd: sess.cwd, title: sess.taskTitle, forStep: true, where: commandDir(sess.id, st.command, { index }) });
+    if (!ok) return;
+    runStep(sess.id, index, st.command, ok.dir);
   });
   b.disabled = !!(st.run && st.run.phase !== 'settled');
   return b;
@@ -106,13 +146,14 @@ function stepCommand(sess, index, st) {
 function runLine(sess, st) {
   const r = st.run;
   if (!r) return null;
-  if (r.phase === 'running') return el('div', { class: 'run-state' }, icon('running', 's blue spin'), el('span', {}, '実行中… 終わったら出力を読んで、残りの作業を確かめます。'));
+  if (r.phase === 'running') return el('div', { class: 'run-state' }, icon('running', 's blue spin'), el('span', {}, '実行中… 終わったら出力を読んで、残りの作業を確かめます。'), ranIn(r.dir, sess.cwd));
   const exit = r.ok === null ? '' : `終了コード ${r.ok ? 0 : r.exitCode ?? '不明'}`;
-  if (r.phase === 'reading') return el('div', { class: 'run-state' }, icon('running', 's blue spin'), el('span', {}, `${exit}で終わりました。出力を読んで、残りの作業を確かめています…`));
+  if (r.phase === 'reading') return el('div', { class: 'run-state' }, icon('running', 's blue spin'), el('span', {}, `${exit}で終わりました。出力を読んで、残りの作業を確かめています…`), ranIn(r.dir, sess.cwd));
   const good = !!st.done;
   return el('div', { class: `run-state settled ${good ? 'ok' : 'ng'}` },
     icon(good ? 'check' : 'info', `s ${good ? 'green' : 'amber'}`),
     el('span', {}, r.note || (good ? '済みました。' : 'まだ済んでいません。')),
+    ranIn(r.dir, sess.cwd),
     (r.outputTail || exit) && el('details', { class: 'raw' }, el('summary', {}, `出力（${exit || '終了コード不明'}）`), el('pre', {}, r.outputTail || '（出力なし）')),
     !good && r.ok !== null && st.command && tellAgent(sess.id, st.command, r.ok, r.exitCode, r.outputTail ?? ''));
 }
@@ -241,13 +282,23 @@ export function verdictNodes(s) {
  * they stay plain code, since there is no folder to run them in.
  */
 export function richText(text, sessionId = null) {
-  return el('div', { class: 'md' }, parseMarkdown(text).map((b) => mdBlock(b, sessionId)));
+  const was = drawing;
+  drawing = { text: String(text ?? ''), seen: new Map() };
+  try {
+    return el('div', { class: 'md' }, parseMarkdown(text).map((b) => mdBlock(b, sessionId)));
+  } finally {
+    drawing = was;
+  }
 }
 function mdBlock(b, sid) {
   switch (b.type) {
     case 'heading': return el(`h${Math.min(b.level + 2, 6)}`, { class: `md-h${b.level}` }, mdInline(b.inline, sid));
     case 'para': return el('p', {}, mdInline(b.inline, sid));
-    case 'code': return el('pre', { class: 'code' }, b.command && sid ? cmdButton(sid, b.command) : clickablePath(b.path, sid) ? pathButton(sid, b.text.trim(), b.path) : b.text);
+    case 'code': return el('pre', { class: 'code' }, b.command && sid ? cmdButton(sid, b.command)
+      : b.lines && sid ? b.lines.map((l) => el('div', { class: 'code-line' }, l.command
+        ? [l.text.slice(0, l.text.length - l.text.trimStart().length), cmdButton(sid, l.command)]
+        : l.cd ? el('span', { class: 'cd-step', title: 'この下のコマンドは、このフォルダに移動してから実行されます' }, l.text) : l.text || '​'))
+      : clickablePath(b.path, sid) ? pathButton(sid, b.text.trim(), b.path) : b.text);
     case 'hr': return el('hr');
     case 'quote': return el('blockquote', {}, b.blocks.map((x) => mdBlock(x, sid)));
     case 'list': return el(b.ordered ? 'ol' : 'ul', { start: b.ordered && b.start !== 1 ? String(b.start) : null },
@@ -282,6 +333,9 @@ function mdInline(nodes, sid) {
  * under each work's name. Ticking an item ticks that work's step (a work whose last step is ticked is done and put
  * away); 完了にする ticks every item left.
  */
+/** A work's name that opens it, as in the inbox's other rows (the workspace is the box's own). */
+const workLink = (s) => el('button', { type: 'button', class: 'quiet src', title: 'この作業を開く', onclick: () => go(`#/s/${s.id}`) }, icon('next', 's'), s.taskTitle);
+
 export function checksBox(g) {
   const left = g.works.reduce((n, w) => n + w.items.filter((i) => !i.step.done).length, 0);
   const err = g.works.map((w) => store.errors.get(w.session.id)).find(Boolean);
@@ -307,14 +361,21 @@ export function checksBox(g) {
       el('label', {}, box, el('span', { class: 'st' }, (preps.find((p) => !p.step.done) ?? preps[0]).step.title)),
       !g.prepped && how);
   }
+  // Every work this box comes from can be opened from it: under its own name in the checklist, or (while the checklist
+  // waits for the action, or a work only left the action) by name right under the action.
+  const shownWorks = listed ? g.works.filter((w) => w.items.length > 0) : [];
+  const unshown = g.works.filter((w) => !shownWorks.includes(w));
+  const from = unshown.length > 0 && el('div', { class: 'look-from' },
+    unshown.map((w) => workLink(w.session)));
   return el('section', { class: 'steps checks' },
     el('div', { class: 'steps-head' }, icon('eye', 'amber'),
       el('strong', { class: 't' }, LOOK[g.update]?.heading ?? LOOK.none.heading),
       workspaceTag(g),
       el('button', { class: 'steps-done', title: `残りの${left}項目を確かめたことにして、それぞれの作業を完了にする`, onclick: () => finishChecks(g.works) }, icon('check', 's'), '完了にする')),
     prepItem ?? how,
-    listed && g.works.filter((w) => w.items.length > 0).map((w) => el('div', { class: 'look-work' },
-      el('button', { class: 'quiet src', title: 'この作業を開く', onclick: () => go(`#/s/${w.session.id}`) }, w.session.taskTitle),
+    from,
+    shownWorks.map((w) => el('div', { class: 'look-work' },
+      workLink(w.session),
       el('ul', {}, w.items.map((it) => {
         const box = el('input', { type: 'checkbox', checked: it.step.done, 'aria-label': it.step.done ? '確かめた' : 'まだ確かめていない' });
         box.addEventListener('change', () => setStep(w.session.id, it.index, box.checked));

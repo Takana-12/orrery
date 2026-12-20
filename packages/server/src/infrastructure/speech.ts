@@ -38,9 +38,11 @@ export interface SpeechModel {
 }
 
 /**
- * SenseVoice Small (FunAudioLLM), 8-bit: 230 MB, about 0.3 s for a sentence on a laptop CPU, so what is left to read
- * when the human stops speaking is read at once. It picks one language for each stretch between pauses: English said
- * inside a Japanese sentence comes out as katakana ("プランビー") or is dropped; the planner puts katakana back.
+ * SenseVoice Small (FunAudioLLM), 8-bit: 230 MB, about 0.3 s for a sentence on a laptop CPU (0.1 s for its first
+ * second, 0.4 s for ten), so the words being said can be read again several times a second and shown while they are
+ * said: it is the quick reading (ChosenSpeech.draft) whichever recogniser is chosen. It picks one language for each
+ * stretch between pauses: English said inside a Japanese sentence comes out as katakana ("プランビー") or is dropped;
+ * the planner puts katakana back.
  */
 export const SENSE_VOICE: SpeechModel = {
   id: 'sense-voice-small',
@@ -53,14 +55,16 @@ export const SENSE_VOICE: SpeechModel = {
   ],
   config: (dir) => ({ senseVoice: { model: join(dir, 'model.int8.onnx'), language: 'auto', useInverseTextNormalization: 1 }, tokens: join(dir, 'tokens.txt') }),
   maxSeconds: 25,
-  note: '速い（話し終えてすぐ読み終わる）。日本語に混ざった英語はカタカナになるか、抜け落ちやすい',
+  note: '速い（話している間に文字になる）。日本語に混ざった英語はカタカナになるか、抜け落ちやすい',
 };
 
 /**
  * Whisper large-v3 turbo (OpenAI), 8-bit: 1 GB, never under 2.5 s a reading on a laptop CPU and about half the length
- * of what it reads: what was said up to the last pause is read while the human speaks, but the last stretch is waited
- * for. English inside Japanese stays English ("プランB", "branchをmerge"), and English alone is English. The language
- * is detected, not fixed: told "Japanese", it turns English speech into nonsense.
+ * of what it reads: far too slow to show words while they are said. So it only writes out again, a few seconds
+ * later, each stretch that a pause has ended; the words show at once from the quick reading (SenseVoice) and are
+ * replaced by this one's as they arrive. English inside Japanese stays English ("プランB", "branchをmerge", "GitHub",
+ * "TypeScript"), and English alone is English. The language is detected, not fixed: told "Japanese", it turns English
+ * speech into nonsense.
  */
 export const WHISPER_TURBO: SpeechModel = {
   id: 'whisper-turbo',
@@ -77,12 +81,14 @@ export const WHISPER_TURBO: SpeechModel = {
   // Japanese is about one token a character: the default (6 a second) cuts quick speech short. A loop that runs on to
   // the limit is cut back by tidyTranscript.
   streamOptions: { max_tokens_per_second: '20' },
-  note: '日本語に英語が混ざっても英語のまま書ける。遅い（話し終えてから数秒かかる）',
+  note: '日本語に英語が混ざっても英語のまま書ける。話している間は速いモデルの文字が出て、数秒遅れてこのモデルの文字に置き換わる',
 };
 
 /** The recognisers that can be chosen in settings, the default first. */
 export const SPEECH_MODELS: readonly SpeechModel[] = [SENSE_VOICE, WHISPER_TURBO];
 export const DEFAULT_SPEECH_MODEL = SENSE_VOICE.id;
+/** The one that reads words while they are said, whichever is chosen. */
+export const QUICK_SPEECH_MODEL = SENSE_VOICE.id;
 
 /**
  * How many threads a reading gets: the cores that are really there (half of what is reported, where each core shows
@@ -112,6 +118,16 @@ export interface Speech {
   warm(): void;
   /** Mono samples at SPEECH_SAMPLE_RATE, -1..1. Resolves with what was said ('' when nothing was). */
   transcribe(samples: Float32Array): Promise<string>;
+  /**
+   * A quick reading of words still being said, for showing them at once: the same samples are read again as they
+   * grow, so it must take a fraction of a second. Null when no quick recogniser is at hand (its model is not here yet).
+   * Left out: words show only once transcribe() has read them.
+   */
+  draft?(samples: Float32Array): Promise<string | null>;
+  /** Whether transcribe() is itself the quick reading (so a stretch need not be read twice). */
+  quick?(): boolean;
+  /** What a reading waits for right now, when that is not the chosen recogniser (the quick one stands in for it). */
+  waiting?(): SpeechStatus | null;
   /** The recognisers that can be chosen in settings (left out: only this one). */
   choices?(): SpeechChoice[];
   close(): void;
@@ -135,12 +151,30 @@ export function tidyTranscript(text: string): string {
   return PHANTOMS.test(t) ? '' : t;
 }
 
-/** Stretches read one after another, as one text: Japanese runs on, anything else gets a space between. */
+/** How a Japanese sentence ends when it really is over (polite and plain endings, and the particles that close one). */
+const SENTENCE_END = /(ます|です|ました|でした|ません|ましょう|ください|下さい|だ|た|る|ない|たい|よ|ね|か|な)$/;
+
+/**
+ * Stretches read one after another, as one text: Japanese runs on, anything else gets a space between.
+ * A recogniser ends every stretch it is given with a full stop, but a stretch ends at any pause, and most pauses are
+ * a breath in the middle of a sentence ("次に。" "Unity Runner." "のプレイヤーを"). So before more words, a full stop
+ * stays only after words a sentence ends with; after anything else it is the comma the pause was, and after a
+ * Latin word that Japanese follows it is nothing.
+ */
 export function joinTranscripts(parts: string[]): string {
+  const said = parts.filter(Boolean);
   let out = '';
-  for (const p of parts) {
-    if (!p) continue;
-    out += out && !new RegExp(`[${CJK}]$`).test(out) ? ` ${p}` : p;
+  for (const [i, p] of said.entries()) {
+    let part = p;
+    const next = said[i + 1];
+    const stop = /[。．.]$/.test(part);
+    if (next !== undefined && stop) {
+      const body = part.slice(0, -1);
+      const japaneseNext = new RegExp(`^[${CJK}]`).test(next);
+      if (/[A-Za-z0-9]$/.test(body)) part = japaneseNext ? body : part;
+      else if (new RegExp(`[${CJK}]$`).test(body) && !SENTENCE_END.test(body)) part = `${body}、`;
+    }
+    out += out && !new RegExp(`[${CJK}]$`).test(out) && !new RegExp(`^[${CJK}]`).test(part) ? ` ${part}` : part;
   }
   return out;
 }
@@ -388,16 +422,57 @@ export class ChosenSpeech implements Speech {
   private current(): SherpaSpeech {
     const wanted = this.chosen() ?? '';
     const id = this.each.has(wanted) ? wanted : this.each.has(DEFAULT_SPEECH_MODEL) ? DEFAULT_SPEECH_MODEL : [...this.each.keys()][0]!;
-    if (this.last && this.last !== id) this.each.get(this.last)?.release();
+    // The quick one stays loaded: it reads for every choice.
+    if (this.last && this.last !== id && this.last !== this.quickId) this.each.get(this.last)?.release();
     this.last = id;
     return this.each.get(id)!;
   }
 
+  /** The recogniser quick enough to read words while they are said (see SENSE_VOICE), if it is among these. */
+  private get quickId(): string { return this.each.has(QUICK_SPEECH_MODEL) ? QUICK_SPEECH_MODEL : ''; }
+  private live(): SherpaSpeech | null { return this.each.get(this.quickId) ?? null; }
+
+  /**
+   * The one that reads right now: the chosen one, or, until its model is here, the quick one in its place (so the
+   * first thing said is not held back by a gigabyte on its way; the chosen one takes over once it has arrived).
+   */
+  private reader(): SherpaSpeech {
+    const chosen = this.current();
+    const live = this.live();
+    if (!live || live === chosen || chosen.status().state === 'ready') return chosen;
+    void chosen.prepare().catch(() => {});
+    return live;
+  }
+
   status(): SpeechStatus { return this.current().status(); }
+  waiting(): SpeechStatus | null {
+    const reader = this.reader();
+    return reader === this.current() ? null : reader.status();
+  }
   /** Every recogniser that can be chosen. */
   choices(): SpeechChoice[] { return [...this.each.values()].map((s) => ({ ...s.status(), note: s.note })); }
-  prepare(): Promise<void> { return this.current().prepare(); }
-  warm(): void { this.current().warm(); }
-  transcribe(samples: Float32Array): Promise<string> { return this.current().transcribe(samples); }
+  /** The quick one first (it is small, and with it words can be read at all), then the chosen one. Resolves once a reading can be made. */
+  prepare(): Promise<void> {
+    const chosen = this.current();
+    const live = this.live();
+    if (!live || live === chosen) return chosen.prepare();
+    if (chosen.status().state === 'ready') {
+      void live.prepare().catch(() => {});
+      return Promise.resolve();
+    }
+    return live.prepare().then(() => void chosen.prepare().catch(() => {}));
+  }
+  warm(): void {
+    this.current().warm();
+    this.live()?.warm();
+  }
+  transcribe(samples: Float32Array): Promise<string> { return this.reader().transcribe(samples); }
+  quick(): boolean { return this.reader() === this.live(); }
+  async draft(samples: Float32Array): Promise<string | null> {
+    const live = this.live();
+    // Never waits for a download: words that cannot be shown yet are simply not shown.
+    if (!live || live.status().state !== 'ready') return null;
+    return live.transcribe(samples).catch(() => null);
+  }
   close(): void { for (const s of this.each.values()) s.close(); }
 }

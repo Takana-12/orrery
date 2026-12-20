@@ -2,6 +2,7 @@
 import { acceptAll, archiveAll, dismissSending, dropArrivedSending, loadUsage } from '../logic/actions.js';
 import { ago, leftTone, mb, stamp } from '../logic/format.js';
 import { usableAgents } from '../logic/ai.js';
+import { MOD } from '../logic/platform.js';
 import { BATTERY_CELLS, limitsModel, newVersionText, quietFor, railModel, workspacesOf } from '../logic/selectors.js';
 import { store } from '../logic/store.js';
 import { askUpdate } from './app-control.js';
@@ -68,7 +69,7 @@ function buildRail() {
   const ram = el('span', {});
   const limits = el('button', { class: 'rail-limits', onclick: () => go('#/usage'), title: '各サービスの利用枠の残り。ほかのアプリでの利用も含みます（クリックで利用状況）' });
   $('rail').replaceChildren(
-    el('button', { type: 'button', class: 'quiet ib rail-expand', title: '一覧を広げる', 'aria-label': '一覧を広げる', 'aria-controls': 'rail', onclick: () => { expandRail(); $('rail-grip').focus(); } }, icon('next')),
+    el('button', { type: 'button', class: 'quiet ib rail-expand', title: `一覧を広げる (${MOD}+B)`, 'aria-label': '一覧を広げる', 'aria-keyshortcuts': 'Control+B Meta+B', 'aria-controls': 'rail', onclick: () => { expandRail(); $('rail-grip').focus(); } }, icon('next')),
     tally,
     authBox,
     el('div', { class: 'rail-scroll' }, toc.node, sendingBox, groups),

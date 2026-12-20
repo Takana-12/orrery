@@ -3,8 +3,9 @@
 // body[data-voice=home]) and only the words and the controls appear, where the new-work box was. Opened on any other
 // screen, the rail stays in view (and in use: its list, limits and buttons work as ever) and everything right of it dissolves (body[data-voice=on]); only this
 // is left there: its own sphere, what was heard, and the work it became.
-// Opened by holding Space (a short press, released sooner, keeps its old meaning) or by the microphone chip of the new-work box or of a
-// piece of work's reply box. Opened on a piece of work's screen, what is said is a reply to it.
+// Opened by holding Space (a short press, released sooner, keeps its old meaning) or by the home screen's sphere.
+// Opened on a piece of work's screen, what is said is a reply to it. (The microphone chip of a text box does not open
+// this layer: it writes what is said straight into its box, ui/dictate.js.)
 import { isSendKey } from '../logic/send-key.js';
 import { store } from '../logic/store.js';
 import { beginVoice, cancelVoice, confirmVoice, coolVoice, dropVoiceTask, endVoice, setVoicePrompt, setVoiceTask, voiceLevel, voiceReplyTargets, voiceToBox, warmVoice } from '../logic/voice.js';
@@ -308,7 +309,8 @@ export function drawVoice() {
   orb.set(home ? 'rest' : v.phase === 'listening' ? (v.live ? 'listen' : 'wait') : v.phase === 'thinking' ? 'think' : 'rest', voiceLevel);
 
   // One state = one icon + one word, where the next thing will appear.
-  const model = store.state?.voice?.model;
+  // What a reading waits for: the chosen recogniser, or the quick one standing in for it until its model is here.
+  const model = store.state?.voice?.waiting ?? store.state?.voice?.model;
   const fetching = model?.state === 'downloading' && v.phase === 'thinking';
   const word = v.phase === 'listening' ? (v.live ? '聞いています' : '')
     : v.phase === 'thinking' ? (fetching ? `音声モデルを準備中 ${Math.round((model.progress ?? 0) * 100)}%` : '考え中')
@@ -319,9 +321,13 @@ export function drawVoice() {
     layer.state.className = `voice-state${v.phase === 'thinking' ? ' thinking' : ''}${v.phase === 'error' ? ' bad' : ''}`;
     put(layer.state, word && [v.phase === 'listening' ? icon('mic', 's') : v.phase === 'error' ? icon('error', 's red') : fetching ? icon('running', 's spin') : null, el('span', {}, word)]);
   }
-  // What was heard shows while it is being read and when it could not be used; the plan replaces it.
-  const heard = v.phase === 'thinking' || v.phase === 'error' ? v.text : '';
-  if (layer.text.textContent !== heard) layer.text.textContent = heard;
+  // What is heard shows while it is said, stays while it is planned, and when it could not be used; the plan replaces it.
+  const heard = v.phase === 'listening' || v.phase === 'thinking' || v.phase === 'error' ? v.text : '';
+  if (layer.text.textContent !== heard) {
+    layer.text.textContent = heard;
+    // Long speech: the newest words are the ones in view.
+    if (v.phase === 'listening') layer.text.scrollTop = layer.text.scrollHeight;
+  }
   layer.text.hidden = !heard;
   sync(layer.tasks, v.phase === 'review' ? v.tasks : [], (t) => t.key, (t) => `${t.key}|${t.sessionId}`, taskRow);
   const barSig = `${v.phase}|${v.mode}|${!!v.text}|${v.replyTo}|${v.tasks.map((t) => !!t.sessionId).join()}`;

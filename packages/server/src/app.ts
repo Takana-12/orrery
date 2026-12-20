@@ -49,7 +49,7 @@ import type { ScheduleInput } from './application/schedules.ts';
 import { Secrets } from './application/secrets.ts';
 import { SideChats, isChatId } from './application/side-chats.ts';
 import { Sessions } from './application/sessions.ts';
-import type { StartSessionInput as BaseStartInput } from './application/sessions.ts';
+import type { CommandAt, StartSessionInput as BaseStartInput } from './application/sessions.ts';
 import { Workspaces } from './application/workspaces.ts';
 import { UsageResumer } from './application/usage-resume.ts';
 import { Voice } from './application/voice.ts';
@@ -245,7 +245,7 @@ export class App extends EventEmitter {
   refreshAuth(provider: ProviderId) { return this.accounts.refresh(provider); }
   startLogin(provider: ProviderId) { return this.accounts.startLogin(provider); }
   usageSummary() { return this.accounts.usageSummary(); }
-  listModels(provider: ProviderId) { return this.accounts.listModels(provider); }
+  listModels(provider: ProviderId, opts?: { fresh?: boolean }) { return this.accounts.listModels(provider, opts); }
 
   addProject(path: string, name?: string) { return this.sessions.addProject(path, name); }
   renameProject(projectId: string, name: string) { return this.sessions.renameProject(projectId, name); }
@@ -267,7 +267,8 @@ export class App extends EventEmitter {
   setArchived(sessionId: string, archived: boolean) { return this.sessions.setArchived(sessionId, archived); }
   setAccepted(sessionId: string, accepted: boolean) { return this.sessions.setAccepted(sessionId, accepted); }
   setStepDone(sessionId: string, index: number, done: boolean) { return this.sessions.setStepDone(sessionId, index, done); }
-  runForHuman(sessionId: string, command: string, runId?: string) { return this.sessions.runForHuman(sessionId, command, runId); }
+  runForHuman(sessionId: string, command: string, runId?: string, dir?: string, at?: CommandAt) { return this.sessions.runForHuman(sessionId, command, runId, dir, at); }
+  commandDir(sessionId: string, command: string, at?: CommandAt) { return this.sessions.commandDir(sessionId, command, at); }
   answer(itemId: string, answer: AttentionAnswer) { return this.sessions.answer(itemId, answer); }
   setSettings(patch: Partial<Settings>) { return this.sessions.setSettings(patch); }
   runCheck(sessionId: string) { return this.checker.run(sessionId); }
@@ -281,8 +282,9 @@ export class App extends EventEmitter {
   sendKnowledgeTune(text: unknown) { return this.knowledgeTune.send(text); }
   cleanup(sessionId: string) { return this.processes.cleanup(sessionId); }
 
-  prepareVoice(input: { id?: unknown; replyTo?: unknown; lastProjectId?: unknown; usual?: unknown } = {}) { return this.voice.prepare(input); }
-  hearVoice(id: unknown, recording: unknown, end: boolean) { return this.voice.hear(id, recording, end); }
+  prepareVoice(input: { id?: unknown; replyTo?: unknown; lastProjectId?: unknown; usual?: unknown; dictate?: unknown } = {}) { return this.voice.prepare(input); }
+  hearVoice(id: unknown, recording: unknown, end: boolean, wait?: number) { return this.voice.hear(id, recording, end, wait); }
+  settledVoice(id: unknown) { return this.voice.settled(id); }
   transcribeVoice(recording: unknown) { return this.voice.transcribe(recording); }
   planVoice(input: { text?: unknown; lastProjectId?: unknown; usual?: unknown }) { return this.voice.plan(input); }
   tidyVoice(input: { text?: unknown; sessionId?: unknown }) { return this.voice.tidy(input); }

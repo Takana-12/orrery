@@ -103,6 +103,13 @@ button.chip > svg:first-child, button.chip .ic { color: var(--ink-2); }
 button.chip .caret { color: var(--ink-2); width: 12px; height: 12px; }
 button.chip[aria-pressed=true] { background: var(--tint-2); }
 button.chip[aria-pressed=true] > svg { color: var(--acc); }
+/* The microphone chip of a text box while it listens: the accent colour, and a ring that swells with the voice. */
+button.ib.dictate { position: relative; }
+button.ib.dictate[aria-pressed=true] { background: var(--tint-2); color: var(--acc); }
+button.ib.dictate[aria-pressed=true]::after { content: ''; position: absolute; inset: 0; border-radius: inherit; border: 1.5px solid var(--acc); opacity: .25; pointer-events: none; }
+button.ib.dictate.live::after { opacity: calc(.35 + var(--lv, 0) * .65); scale: calc(1 + var(--lv, 0) * .28); transition: scale .12s linear, opacity .12s linear; }
+button.ib.dictate.settling { color: var(--acc); animation: voice-think 1.8s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { button.ib.dictate.live::after { scale: 1; transition: none; } button.ib.dictate.settling { animation: none; opacity: .8; } }
 
 .menu { position: fixed; inset: auto; margin: 0; min-width: 232px; max-width: min(380px, calc(100vw - 16px)); max-height: min(440px, calc(100vh - 16px)); overflow: auto; padding: 5px; border: 1px solid var(--line); border-radius: var(--r); background: var(--raise); color: var(--ink); box-shadow: var(--shadow); font: 14px/1.5 var(--ui); }
 .menu.workspace-menu { max-height: min(660px, calc(100vh - 16px)); }
@@ -689,6 +696,21 @@ dialog.cmd-dialog::backdrop { background: rgb(8 9 14 / .55); backdrop-filter: bl
 .cmd-dialog .cd-prompt { color: var(--acc); font-weight: 700; user-select: none; }
 .cmd-dialog .cd-where { display: flex; gap: 6px; align-items: center; color: var(--ink-2); font: 12.5px/1.4 var(--mono); overflow-wrap: anywhere; }
 .cmd-dialog .cd-where svg { flex: none; }
+/* the folder the command runs in, shown as the cd that comes first; a picker when there are other folders it could be */
+.cmd-dialog .cd-text { min-width: 0; }
+.cmd-dialog .cd-cd { color: var(--ink-2); }
+.cmd-dialog .cd-cd:empty { display: none; }
+.cmd-dialog .cd-place { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; flex: 1; min-width: 0; }
+.cmd-dialog .cd-label { font-family: var(--ui); }
+.cmd-dialog .cd-pick { width: auto; min-width: 0; max-width: 100%; flex: 0 1 auto; margin: 0; font: 12.5px/1.4 var(--mono); }
+.cmd-dialog .cd-why { margin-top: -6px; font-size: 12.5px; }
+.cmd-dialog .cd-why:empty { display: none; }
+/* where a command ran, beside its result */
+.ran-in { display: inline-flex; gap: 4px; align-items: center; color: var(--ink-2); font-size: 12px; font-weight: 400; }
+.run-head .ran-in { margin-left: auto; }
+/* a block of a cd and the commands after it: each command runs on its own, the cd shows where */
+pre.code .code-line + .code-line { margin-top: 2px; }
+pre.code .cd-step { color: var(--ink-2); }
 .cmd-dialog p.note { margin: 0; }
 .cmd-dialog .cd-foot { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between; padding-top: 12px; border-top: 1px solid var(--line); }
 .cmd-dialog .cd-skip { display: flex; gap: 8px; align-items: center; color: var(--ink-2); font-size: 13px; cursor: pointer; }
@@ -824,6 +846,16 @@ textarea.voice-words { width: min(280px, 100%); min-height: 4.5em; max-height: 2
 .kn-save { width: 30px; height: 30px; }
 .ib.copy { color: var(--ink-2); }
 .ib.copy.done { color: var(--acc); }
+/* Pressed: a small bounce, the same everywhere a copy button is. */
+.ib.copy.bounce { animation: copy-press .3s ease-out; }
+@keyframes copy-press { 0% { scale: 1; } 35% { scale: .86; } 70% { scale: 1.08; } 100% { scale: 1; } }
+@media (prefers-reduced-motion: reduce) { .ib.copy.bounce { animation: none; } }
+/* Copying a reply: quiet beside the reply until the pointer is over it; the hit area is larger than the icon, and the
+   negative margins keep the line as tall as it was. */
+.msg .when { display: flex; align-items: center; gap: 2px; }
+.ib.msg-copy { width: 28px; height: 28px; margin: -6px 0 -6px 0; opacity: .5; transition: opacity .15s; }
+.msg:hover .ib.msg-copy, .sc-msg:hover .ib.msg-copy, .ib.msg-copy:focus-visible, .ib.msg-copy.done { opacity: 1; }
+.sc-foot { display: flex; margin: 2px 0 -4px -8px; }
 /* こだわりを整える (the chat): the conversation fills the screen, the box stays at the bottom */
 .pad.knowledge-tune { display: flex; flex-direction: column; height: 100%; max-width: 860px; box-sizing: border-box; padding-bottom: 16px; }
 .kt-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; padding: 4px 2px 8px; }
@@ -850,8 +882,8 @@ textarea.voice-words { width: min(280px, 100%); min-height: 4.5em; max-height: 2
 /* The human's things to look at: one checklist per project, under the one action that comes first */
 .checks .look-how { margin: 6px 0 0 30px; display: grid; gap: 4px; justify-items: start; }
 .checks .look-work { margin: 12px 0 0 30px; }
-.checks .look-work .src { font-size: 12.5px; color: var(--ink-2); padding: 1px 4px; margin-left: -4px; border: 0; }
-.checks .look-work .src:hover { color: var(--ink); }
+.checks .src { font-size: 12.5px; color: var(--ink-2); padding: 1px 4px; margin-left: -4px; border: 0; display: inline-flex; gap: 4px; align-items: center; }
+.checks .look-from { margin: 8px 0 0 30px; display: flex; flex-wrap: wrap; gap: 2px 14px; }
 .checks ul { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 10px; }
 .checks li label { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
 .checks li .st { font-weight: 600; }

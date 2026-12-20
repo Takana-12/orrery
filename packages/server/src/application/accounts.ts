@@ -143,11 +143,13 @@ export class Accounts {
     return out;
   }
 
-  listModels(provider: ProviderId): Promise<ModelChoice[]> {
+  /** fresh: forget what was known and ask the provider again (a model added since startup shows up). */
+  listModels(provider: ProviderId, opts?: { fresh?: boolean }): Promise<ModelChoice[]> {
     mustProvider(provider);
+    if (opts?.fresh) this.models.delete(provider);
     let p = this.models.get(provider);
     if (!p) {
-      p = this.rt.adapters[provider].listModels();
+      p = this.rt.adapters[provider].listModels(opts?.fresh ? { fresh: true } : undefined);
       this.models.set(provider, p);
       p.catch(() => this.models.delete(provider));
     }

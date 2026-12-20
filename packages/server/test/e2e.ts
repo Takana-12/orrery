@@ -114,6 +114,9 @@ try {
 
   projA = (await post('/api/projects', { path: fixtureA, name: 'project-a' })).body.projectId;
   projB = (await post('/api/projects', { path: fixtureB, name: 'project-b' })).body.projectId;
+  // Worktrees are off by default; these runs check that each session works in a folder of its own.
+  await post(`/api/projects/${projA}/options`, { useWorktree: true });
+  await post(`/api/projects/${projB}/options`, { useWorktree: true });
   const badProject = await post('/api/projects', { path: join(root, 'no-such-folder') });
   check('S3', 'unknown folder is rejected', badProject.status === 400, badProject.body.error);
 

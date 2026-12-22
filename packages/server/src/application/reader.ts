@@ -13,6 +13,7 @@
 //   - "here is what I found" (the human asked to research) -> a report: the reply IS what the human wanted. Nothing is
 //                                                            turned into steps or questions, so nothing stands between
 //                                                            the human and the agent's own words (see TaskKind)
+// The human can turn this off (settings.organizeReplies): then every reply is shown as a report, without a model.
 // None of this arrives as structured data, so the reply is read by a small model (no tools) and the answer is turned
 // into core facts. Two moments are read:
 //   finished  the turn ended                -> questions and human steps
@@ -110,6 +111,8 @@ export class Reader {
     // Everything the agent wrote since the human last spoke: what is asked of the human is not always in the last message.
     const text = this.rt.store.turnReplies(s.id) || s.lastText || '';
     if (text.trim().length < 8) return this.apply(s, mode, text, NOTHING);
+    // The human turned organizing off: the reply is shown as written, and no model reads it for steps or questions.
+    if (mode === 'finished' && !this.organizes(s)) return this.apply(s, mode, text, { ...NOTHING, report: true });
     const use = (r: ReplyReading) => {
       this.last.set(s.id, { text, reading: r });
       // Things to look at that the reply left vague: ask the agent what exactly, before they reach the human. A report
@@ -174,6 +177,8 @@ export class Reader {
     }
     if (now.lifecycle !== 'turn_finished' || now.lifecycleSince !== read.lifecycleSince) return;
     core.replyRead(read.id, read.lifecycleSince);
+    // Turned off while this reply was being read: what was read is not used.
+    if (!this.organizes(now)) r = { ...NOTHING, report: true };
     // What the human wants back, as this reply tells it (unless the human said so themself).
     if (typeof r.report === 'boolean') core.setTaskKind(read.id, r.report ? 'report' : 'work', false);
     // A report is read as it was written: its words are not turned into a list of steps or questions.
@@ -210,6 +215,14 @@ export class Reader {
         rawPayloadRef: store.saveRaw(read.id, { source: 'エージェントの最終返答から読み取った質問', reply: redact(text) }),
       });
     }
+  }
+
+  /**
+   * Whether this work's replies are turned into steps and questions. Off in the settings: only work the human marked
+   * as 作業 is (their call on one piece of work stands over the general one).
+   */
+  private organizes(s: AgentSession): boolean {
+    return this.rt.core.state.settings.organizeReplies !== false || this.pinnedKind(s) === 'work';
   }
 
   /** The kind the human chose for the work, if they did. */

@@ -1,6 +1,6 @@
 // Which AI answers: the agents, the models each offers and how hard they think. A choice is
 // { provider, model, effort }; an empty model or effort means "the agent's own default".
-// Model lists come from the providers themselves, once per page, and are shared by every picker.
+// Model lists come from the providers themselves, are shared by every picker, and are renewed when a picker opens.
 import { AGENTS } from './agents.js';
 import { api } from './api.js';
 import { store } from './store.js';
@@ -36,6 +36,18 @@ export function ensureModels(provider) {
   return askModels(provider, api(`/api/models/${provider}`));
 }
 
+/** A list older than this is asked for again when a picker is opened: agents get new models while Orrery is running. */
+const OLD_MS = 10 * 60_000;
+
+/** Ask again if the list is old, showing the old one meanwhile. Resolves true when the list came back different. */
+export async function renewModels(provider) {
+  const old = lists.get(provider);
+  if (old?.status !== 'ready' || old.asking || Date.now() - old.at < OLD_MS) return false;
+  const before = JSON.stringify(old.models);
+  const now = await askModels(provider, api(`/api/models/${provider}`), old);
+  return JSON.stringify(now) !== before;
+}
+
 /** Ask the provider again, skipping every cache (a model released since startup appears). Resolves true on success. */
 export async function refreshModels(provider) {
   const old = lists.get(provider);
@@ -45,10 +57,11 @@ export async function refreshModels(provider) {
 
 /** keep: the list shown while asking, so pickers don't go blank mid-refresh (and stay if the refresh fails). */
 function askModels(provider, request, keep = null) {
-  const entry = { models: keep?.status === 'ready' ? keep.models : [], status: keep?.status === 'ready' ? 'ready' : 'loading', promise: null };
+  const entry = { models: keep?.status === 'ready' ? keep.models : [], status: keep?.status === 'ready' ? 'ready' : 'loading', promise: null, at: Date.now(), asking: true };
   lists.set(provider, entry);
   entry.promise = request.then((r) => {
     // "default" is the agent's own default, which every picker offers as 既定 anyway.
+    entry.asking = false;
     entry.ok = r.status === 200;
     if (entry.ok) entry.models = r.body.models.filter((m) => m.id !== 'default');
     // A failed refresh keeps the list it already had.

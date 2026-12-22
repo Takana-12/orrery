@@ -6,6 +6,10 @@ export { KNOWLEDGE_LIMITS, OTHER_DOMAIN_ID, KNOWLEDGE_HEADING, composeFirstMessa
 export type { KnowledgePlan, RenderedKnowledge } from './knowledge.ts';
 export { SCHEDULE_INTERVAL_MAX, SCHEDULE_INTERVAL_MIN, nextRunAt, settleRule } from './schedule.ts';
 export type { ScheduleRule } from './schedule.ts';
+export { callNeedsHuman, guardedCallNeedsHuman, onlyReads, risksOf, riskyCallNeedsHuman, runsLater } from './guard.ts';
+export type { GuardLevel, RiskKind } from './guard.ts';
+export { ALIAS_LIMITS, aliasToLearn, cleanAliases, foldName, mentionedPlaces, namesOf, readPlace, soundsLike } from './place.ts';
+export type { Place, PlacePart, PlaceReading } from './place.ts';
 export { formFromElicitation } from './elicitation.ts';
 export type { ElicitationForm } from './elicitation.ts';
 export type { OpenAttention, AnswerResult, CoreOptions } from './core.ts';

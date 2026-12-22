@@ -26,6 +26,8 @@ app.setPath('userData', join(out, 'profile'));
 app.disableHardwareAcceleration();
 // Sharp text on high-density screens, where most people will read the README.
 app.commandLine.appendSwitch('force-device-scale-factor', '2');
+// Nothing on its way somewhere (the sun, between home and its corner) in a still picture.
+app.commandLine.appendSwitch('force-prefers-reduced-motion');
 app.on('window-all-closed', () => {});
 Accounts.prototype.watch = () => {};
 // Plan usage, so the meters under the list show something (no provider is asked).

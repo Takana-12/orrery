@@ -51,7 +51,11 @@ async function verify() {
     await win.loadURL(`http://127.0.0.1:${port}/#token=session-cwd-ui`);
     await until(() => run('!!document.querySelector(".home")'), 'home');
     await run(`location.hash = ${JSON.stringify(`#/s/${s.id}`)}`);
+    // It is in the panel with everything about the work.
+    await until(() => run('!!document.querySelector(".about-btn")'), 'session');
+    await run('document.querySelector(".about-btn").click()');
     await until(() => run('!!document.querySelector(".s-meta button.open-dir")'), 'folder link');
+    await sleep(500);
 
     // It reads as a link: the folder's full path, underlined, a pointer, reachable by Tab.
     const link = '.s-meta button.open-dir';

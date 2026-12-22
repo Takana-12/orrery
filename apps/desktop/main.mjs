@@ -1,12 +1,13 @@
 // Orrery — the desktop app (Electron shell), for Windows and macOS. What differs between the two is in platform/.
-// The control room core runs inside this process; the window shows the same local UI the core serves.
+// The control room core runs in a process of its own (core-process.mjs), so that nothing it does can keep the window from
+// answering; the window shows the local UI the core serves.
 // Closing the window keeps the app (and the agents) running in the notification area (macOS: the menu bar); "終了" in the tray menu stops everything.
-import { app, BrowserWindow, Tray, Menu, Notification, dialog, ipcMain, nativeImage, nativeTheme, session, shell, systemPreferences } from 'electron';
+import { app, BrowserWindow, Tray, Menu, Notification, dialog, ipcMain, nativeImage, nativeTheme, powerSaveBlocker, session, shell, systemPreferences } from 'electron';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeFileSync } from 'node:fs';
-import { launch, PortInUseError } from '../../packages/server/src/launch.ts';
 import { adoptShellPath } from '../../packages/host/src/index.ts';
+import { CorePortInUse, startCore } from './core-process.mjs';
 import { allowMicrophoneOnly } from './permissions.mjs';
 import { createUpdater } from './updater.mjs';
 import { platform } from './platform/index.mjs';
@@ -29,13 +30,15 @@ if (app.isPackaged) {
   adoptShellPath();
 }
 
-/** @type {Awaited<ReturnType<typeof launch>> | null} */
+/** @type {Awaited<ReturnType<typeof startCore>> | null} */
 let running = null;
 /** @type {BrowserWindow | null} */
 let win = null;
 /** @type {Tray | null} */
 let tray = null;
 let quitting = false;
+/** What the core last told: the counts, and the requests waiting for the human. Null until it has. */
+let told = null;
 
 if (!app.requestSingleInstanceLock()) {
   app.quit(); // the first instance gets 'second-instance' and shows its window
@@ -57,12 +60,19 @@ function showWindow(hash) {
 }
 
 let retriedPort = false;
+/** @type {ReturnType<typeof createUpdater> | null} */
+let updater = null;
 
-async function start() {
-  const updater = createUpdater({ here, startDir, quit: () => quit({ confirm: false }), onChange: () => running?.app.emit('change') });
-  try {
-    running = await launch({
-      onShutdownRequest: () => void quit({ confirm: false }),
+/** Start the core's process, with what it may ask of this one. */
+const core = () =>
+  startCore({
+    onShutdownRequest: () => void quit({ confirm: false }),
+    onState: (s) => {
+      told = s;
+      refresh();
+    },
+    onGone: (code) => void coreGone(code),
+    calls: {
       // The system's own "select folder" dialog, attached to our window.
       pickFolder: async () => {
         const r = await dialog.showOpenDialog(win, { title: 'プロジェクトのフォルダを選択', buttonLabel: 'このフォルダを使う', properties: ['openDirectory'] });
@@ -73,25 +83,57 @@ async function start() {
         await session.defaultSession.clearStorageData({ storages: ['shadercache', 'cachestorage'] });
       },
       // Provider sign-in pages open in the default browser: credentials are typed there, never inside this app.
-      appUpdate: updater,
       openExternal: (url) => {
         if (/^https:\/\//.test(url)) void shell.openExternal(url);
       },
-    });
+      'update.status': () => updater.status(),
+      'update.update': () => updater.update(),
+      'update.restart': () => updater.restart(),
+      'update.check': () => updater.check(),
+    },
+  });
+
+/**
+ * The core ended by itself. Its agents ended with it (they are in kill-on-close jobs); their conversations are kept, so
+ * start it again and show the work as interrupted. Should it end again within a minute, say so instead of going round.
+ */
+let coreEndedAt = 0;
+async function coreGone(code) {
+  if (quitting) return;
+  running = null;
+  keepAwake(false);
+  console.error(`[control-room] the core ended by itself (code ${code})`);
+  const again = Date.now() - coreEndedAt < 60_000;
+  coreEndedAt = Date.now();
+  try {
+    if (again) throw new Error(`裏で動くプロセスが続けて終了しました（終了コード ${code}）。`);
+    running = await core();
+    running.updated(updater.newVersion());
+    await win?.loadURL(running.url);
+  } catch (e) {
+    dialog.showErrorBox('Orrery を続けられません', String(e?.message ?? e));
+    app.exit(1);
+  }
+}
+
+async function start() {
+  updater ??= createUpdater({ here, startDir, quit: () => quit({ confirm: false }), onChange: () => running?.updated(updater.newVersion()) });
+  try {
+    running = await core();
   } catch (e) {
     // The port is held by an Orrery that did not exit properly (we hold the single-instance lock, so it is not a working
     // one): end it and try once more, instead of asking the human to find and kill it.
-    if (e instanceof PortInUseError && !retriedPort && platform.endStaleListener(e.port, process.pid)) {
+    if (e instanceof CorePortInUse && !retriedPort && platform.endStaleListener(e.port, process.pid)) {
       retriedPort = true;
       await new Promise((r) => setTimeout(r, 1500));
       return start();
     }
-    dialog.showErrorBox('Orrery を起動できません', e instanceof PortInUseError ? `${e.message}\n\nコンソールから起動したOrreryが動いている場合は、そちらを終了してください。` : String(e?.stack ?? e));
+    dialog.showErrorBox('Orrery を起動できません', e instanceof CorePortInUse ? `${e.message}\n\nコンソールから起動したOrreryが動いている場合は、そちらを終了してください。` : String(e?.stack ?? e));
     app.exit(1);
     return;
   }
-  process.on('unhandledRejection', (e) => running.logProblem('unhandledRejection', e));
-  process.on('uncaughtException', (e) => running.logProblem('uncaughtException', e));
+  process.on('unhandledRejection', (e) => console.error('[control-room] shell, unhandledRejection:', e));
+  process.on('uncaughtException', (e) => console.error('[control-room] shell, uncaughtException:', e));
 
   // The page is our own local UI. It gets no extra powers: no Node, no remote content, and one browser permission
   // only: the microphone, for voice input (permissions.mjs).
@@ -157,13 +199,6 @@ async function start() {
 
   tray = new Tray(nativeImage.createFromPath(platform.trayIcon(here, false)));
   tray.on('click', () => showWindow());
-  let timer = null;
-  running.app.on('change', () => {
-    timer ??= setTimeout(() => {
-      timer = null;
-      refresh();
-    }, 400);
-  });
   refresh();
   console.log(`[control-room] app ready (electron ${process.versions.electron}, node ${process.versions.node}), data: ${running.home}`);
 
@@ -184,24 +219,26 @@ let lastAttention = 0;
 
 /** Keep the tray icon, its tooltip and its menu in step with the state, and announce new requests. */
 function refresh() {
-  if (!running || !tray || quitting) return;
-  const snap = running.app.snapshot();
-  const c = snap.counts;
+  if (!running || !tray || !told || quitting) return;
+  const c = told.counts;
   tray.setImage(nativeImage.createFromPath(platform.trayIcon(here, c.needsAttention > 0)));
   tray.setToolTip(`Orrery\n判断待ち ${c.needsAttention}件 / 実行中 ${c.running}件${c.queued ? ` / 順番待ち ${c.queued}件` : ''}${c.candidates ? `\n完了にできる作業 ${c.candidates}件` : ''}`);
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: c.needsAttention ? `判断待ち ${c.needsAttention}件を開く` : 'Orrery を開く', click: () => showWindow('#/') },
       { type: 'separator' },
+      { label: 'スマホから操作', type: 'checkbox', checked: told.remote.on, enabled: told.remote.available, click: (item) => void switchRemote(item.checked) },
       { label: platform.words.loginItem, type: 'checkbox', checked: loginItem.enabled(), click: (item) => loginItem.set(item.checked) },
       { type: 'separator' },
       { label: '終了（エージェントも停止）', click: () => void quit({ confirm: true }) },
     ]),
   );
 
+  keepAwake(told.remote.open && told.remote.keepAwake && c.running + c.waiting + c.queued > 0);
+
   const focused = win?.isFocused() && win.isVisible();
-  for (const item of snap.items) {
-    if (item.status !== 'pending' || notified.has(item.id)) continue;
+  for (const item of told.pending) {
+    if (notified.has(item.id)) continue;
     notified.add(item.id);
     if (firstRefresh || focused || !Notification.isSupported()) continue;
     const kind = item.type === 'user_question' ? '質問' : '承認の依頼';
@@ -221,10 +258,31 @@ function refresh() {
   firstRefresh = false;
 }
 
+/** From the tray. Off always works; on may be refused (Tailscale is not connected), and then it says why. */
+async function switchRemote(on) {
+  try {
+    await running?.setRemote(on);
+  } catch (e) {
+    dialog.showErrorBox('スマホからの操作をオンにできません', e.message);
+  }
+  refresh(); // the menu's own tick moved with the click: put it back to what is true
+}
+
+/** While a phone may be waiting for work or for its question to arrive, this PC does not go to sleep by itself. */
+let awakeId = null;
+function keepAwake(on) {
+  if (on === (awakeId !== null)) return;
+  if (on) awakeId = powerSaveBlocker.start('prevent-app-suspension');
+  else {
+    powerSaveBlocker.stop(awakeId);
+    awakeId = null;
+  }
+}
+
 async function quit({ confirm }) {
   if (quitting || !running) return;
-  const c = running.app.snapshot().counts;
-  const busy = c.running + c.waiting + c.queued;
+  const c = told?.counts ?? {};
+  const busy = (c.running ?? 0) + (c.waiting ?? 0) + (c.queued ?? 0);
   if (confirm && busy > 0) {
     const r = await dialog.showMessageBox({
       type: 'warning',

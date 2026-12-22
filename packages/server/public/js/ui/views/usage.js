@@ -46,7 +46,7 @@ export function usageView() {
     if (r.status === 200) { data = r.body; stamp.textContent = `${clock(Date.now())} 時点`; stamp.title = 'トークン数はこのアプリから動かした作業の合計。利用枠は各サービスの値で、ほかのアプリでの利用も含みます'; }
     paint();
   };
-  $('main').replaceChildren(el('div', { class: 'pad' }, el('h1', {}, icon('gauge', 'l'), '利用状況', el('button', { class: 'quiet narrow-only', onclick: () => go('#/') }, icon('back', 's'), '戻る')), box, stamp));
+  $('main').replaceChildren(el('div', { class: 'pad' }, el('h1', {}, icon('gauge', 'l'), '利用状況'), box, stamp));
   load();
   timer = setInterval(() => { if (route().view === 'usage') load(); else clearInterval(timer); }, 60000);
   let authSig = '';

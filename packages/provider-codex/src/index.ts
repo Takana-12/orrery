@@ -3,10 +3,11 @@
 // The official binary reads the user's existing ChatGPT login from its own home directory; this code never touches credentials.
 import { formFromElicitation } from '#core';
 import type { ApprovalDecision, AuthStatus, FileChange, MessageOptions, ModelChoice, UsageLimit, ProviderAdapter, ProviderCapabilities, ProviderSink, StartSessionRequest } from '#core';
-import { JsonRpcStdio } from './jsonrpc.ts';
+import { JsonRpcStdio, NoAnswer } from './jsonrpc.ts';
 import type { RpcMessage } from './jsonrpc.ts';
-import { findCodex } from './find-codex.ts';
+import { currentCodex, findCodex } from './find-codex.ts';
 import { PreferenceReader } from '../../provider-shared/src/preferences.ts';
+import { PlaceGuesser } from '../../provider-shared/src/place-plan.ts';
 import { VoicePlanner } from '../../provider-shared/src/voice-plan.ts';
 import { ScheduleSummarizer } from '../../provider-shared/src/schedule-summary.ts';
 import { CodexPreferenceHelper } from './preference-helper.ts';
@@ -31,6 +32,8 @@ interface CodexSession {
   /** Thread token totals: latest reported, and the part already recorded. */
   tokens: { input: number; output: number; cached: number } | null;
   recorded: { input: number; output: number; cached: number };
+  /** A turn is going on: the process it lives in must not be replaced. */
+  working: boolean;
 }
 
 const KNOWN_DECISIONS: ApprovalDecision[] = ['accept', 'acceptForSession', 'decline', 'cancel'];
@@ -39,6 +42,11 @@ export class CodexAdapter implements ProviderAdapter {
   readonly provider = 'codex' as const;
   private rpc: JsonRpcStdio | null = null;
   private starting: Promise<JsonRpcStdio> | null = null;
+  /** The copy of Codex the running app-server was started from. */
+  private program: string | null = null;
+  /** Sessions being started right now, and until when a sign-in may still come back to this process. */
+  private opening = 0;
+  private loginUntil = 0;
   private readonly sessions = new Map<string, CodexSession>();
   private readonly threadToSession = new Map<string, string>();
   /** fileChange item id -> proposed changes, captured from item/started so the approval card can show the diff. */
@@ -50,11 +58,17 @@ export class CodexAdapter implements ProviderAdapter {
   private readonly preferences = new PreferenceReader(this.preferenceHelper.ask);
 
   private readonly voicePlanner = new VoicePlanner(this.preferenceHelper.ask);
+  private readonly placeGuesser = new PlaceGuesser(this.preferenceHelper.ask);
   private readonly summarizer = new ScheduleSummarizer(this.preferenceHelper.ask);
 
   /** A script schedule's output, written up as the human asked (same prompt on either provider). */
   summarizeOutput(...args: Parameters<ScheduleSummarizer['summarize']>) {
     return this.summarizer.summarize(...args);
+  }
+
+  /** Which workspace a request may be about, when its words do not say (same prompt on either provider). */
+  guessPlace(...args: Parameters<PlaceGuesser['guess']>) {
+    return this.placeGuesser.guess(...args);
   }
 
   /** Voice input: what was said, split into pieces of work (same prompt and validation on either provider). */
@@ -94,15 +108,24 @@ export class CodexAdapter implements ProviderAdapter {
   /** Single-flight: concurrent callers must share ONE app-server. Two servers would each own different threads. */
   private ensureStarted(): Promise<JsonRpcStdio> {
     this.starting ??= (async () => {
-      const rpc = new JsonRpcStdio(findCodex(), ['app-server']);
+      const program = await findCodex();
+      if (this.shuttingDown) throw new Error('Orreryを終了しています'); // nothing may be started that nobody will end
+      const rpc = new JsonRpcStdio(program, ['app-server']);
+      this.program = program;
       this.sink.processSpawned({ provider: 'codex', sessionId: null }, rpc.pid);
       rpc.onNotification = (m) => this.onNotification(m);
       rpc.onServerRequest = (m, respond, respondError) => this.onServerRequest(m, respond, respondError);
       void rpc.exited.then(() => this.onProcessExit(rpc));
-      await rpc.request('initialize', {
-        clientInfo: { name: 'agent_control_room', title: 'Agent Control Room', version: '0.1.0' },
-        capabilities: { experimentalApi: true, requestAttestation: false },
-      });
+      try {
+        await rpc.request('initialize', {
+          clientInfo: { name: 'agent_control_room', title: 'Agent Control Room', version: '0.1.0' },
+          capabilities: { experimentalApi: true, requestAttestation: false },
+        }, { ms: this.waitMs.start });
+      } catch (e) {
+        this.retired.add(rpc); // it never came up: end it, and the next one who asks starts another
+        rpc.child.kill();
+        throw e;
+      }
       rpc.notify('initialized');
       this.rpc = rpc;
       return rpc;
@@ -111,7 +134,54 @@ export class CodexAdapter implements ProviderAdapter {
     return this.starting;
   }
 
+  /**
+   * The app-server runs for as long as Orrery does, but Codex is updated meanwhile, and an old process neither lists
+   * nor runs the newest models. Move to the newest copy when nothing is going on; otherwise leave it for the next time
+   * this is asked. Sessions of the old process are resumed by their id at their next message, as after a restart.
+   */
+  private useNewest(): void {
+    const rpc = this.rpc;
+    if (!rpc || !this.program || this.shuttingDown || this.opening > 0 || Date.now() < this.loginUntil || this.preferenceHelper.busy) return;
+    if ([...this.sessions.values()].some((s) => s.working)) return;
+    const newest = currentCodex();
+    if (!newest || newest === this.program) return;
+    this.letGo(rpc);
+  }
+
+  /** End this app-server; whoever asks next starts another. Only while no turn is going on. */
+  private letGo(rpc: JsonRpcStdio): void {
+    this.retired.add(rpc);
+    this.rpc = null;
+    this.starting = null;
+    const left = [...this.sessions.keys()];
+    this.sessions.clear();
+    this.threadToSession.clear();
+    for (const sessionId of left) this.sink.sessionUpdate(sessionId, { process: 'stopped' });
+    rpc.close();
+    const timer = setTimeout(() => rpc.child.kill(), 5000); // it ends by itself when its input does; make sure of it
+    void rpc.exited.then(() => clearTimeout(timer));
+  }
+
+  private readonly retired = new WeakSet<JsonRpcStdio>();
+  /** How long Codex may take to come up, and to answer a question about itself (both take about a second). */
+  waitMs = { start: 30_000, answer: 20_000 };
+
+  /**
+   * Ask Codex something about itself (sign-in, limits, models). The screens wait for these, so they never wait for ever:
+   * an app-server that has gone silent is replaced, unless work is going on in it.
+   */
+  private async ask(method: string, params: unknown): Promise<any> {
+    const rpc = await this.ensureStarted();
+    try {
+      return await rpc.request(method, params, { ms: this.waitMs.answer });
+    } catch (e) {
+      if (e instanceof NoAnswer && this.rpc === rpc && !this.shuttingDown && this.opening === 0 && !this.preferenceHelper.busy && ![...this.sessions.values()].some((s) => s.working)) this.letGo(rpc);
+      throw e;
+    }
+  }
+
   private onProcessExit(rpc: JsonRpcStdio): void {
+    if (this.retired.has(rpc)) return;
     if (this.rpc !== rpc && this.rpc !== null) return;
     this.rpc = null;
     this.starting = null;
@@ -126,9 +196,12 @@ export class CodexAdapter implements ProviderAdapter {
     return this.sessions.has(sessionId);
   }
 
-  async listModels(): Promise<ModelChoice[]> {
-    const rpc = await this.ensureStarted();
-    const r = await rpc.request('model/list', { limit: 50 });
+  async listModels(opts?: { fresh?: boolean }): Promise<ModelChoice[]> {
+    if (opts?.fresh) {
+      await findCodex({ fresh: true }).catch(() => {}); // none found: a running one still works
+      this.useNewest();
+    }
+    const r = await this.ask('model/list', { limit: 50 });
     return (r.data ?? [])
       .filter((m: any) => !m.hidden)
       .map((m: any) => ({
@@ -142,25 +215,34 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   async authStatus(): Promise<AuthStatus> {
-    const rpc = await this.ensureStarted();
-    const r = await rpc.request('account/read', { refreshToken: false });
+    const r = await this.ask('account/read', { refreshToken: false });
     return { loggedIn: !!r.account || r.requiresOpenaiAuth === false, plan: r.account?.planType ?? null, method: r.account?.type ?? null };
   }
 
   /** Codex's own ChatGPT sign-in: the app-server runs the local callback, the human signs in on OpenAI's page. */
   async startLogin(): Promise<{ url?: string }> {
-    const rpc = await this.ensureStarted();
-    const r = await rpc.request('account/login/start', { type: 'chatgpt' });
+    await this.ensureStarted();
+    this.loginUntil = Date.now() + 10 * 60_000;
+    const r = await this.ask('account/login/start', { type: 'chatgpt' });
     return { url: r.authUrl };
   }
 
   async limits(): Promise<UsageLimit[]> {
-    const rpc = await this.ensureStarted();
-    const r = await rpc.request('account/rateLimits/read', {});
+    const r = await this.ask('account/rateLimits/read', {});
     return codexUsageLimits(r);
   }
 
   async startSession(req: StartSessionRequest & { codex?: CodexStartOptions }): Promise<void> {
+    this.useNewest();
+    this.opening++;
+    try {
+      await this.open(req);
+    } finally {
+      this.opening--;
+    }
+  }
+
+  private async open(req: StartSessionRequest & { codex?: CodexStartOptions }): Promise<void> {
     const rpc = await this.ensureStarted();
     const opts = { ...this.defaults, ...req.codex };
     const common: Record<string, unknown> = { cwd: req.cwd };
@@ -190,7 +272,7 @@ export class CodexAdapter implements ProviderAdapter {
       : await rpc.request('thread/start', common);
     const threadId: string = started.thread.id;
     this.threadToSession.set(threadId, req.sessionId);
-    this.sessions.set(req.sessionId, { threadId, turnId: null, finalText: '', model: started.model ?? null, reasoningEffort: started.reasoningEffort ?? null, effort: req.effort ?? null, tokens: null, recorded: { input: 0, output: 0, cached: 0 } });
+    this.sessions.set(req.sessionId, { threadId, turnId: null, finalText: '', model: started.model ?? null, reasoningEffort: started.reasoningEffort ?? null, effort: req.effort ?? null, tokens: null, recorded: { input: 0, output: 0, cached: 0 }, working: false });
     this.sink.sessionUpdate(req.sessionId, { providerSessionId: threadId, model: started.model ?? undefined, process: 'alive', error: null });
     await this.runTurn(req.sessionId, req.prompt, !!req.planMode, req.shownPrompt);
   }
@@ -218,8 +300,14 @@ export class CodexAdapter implements ProviderAdapter {
     s.finalText = ''; // a turn that says nothing must not be reported with the previous turn's words
     this.sink.transcript(sessionId, { role: 'user', text: shown ?? text });
     this.sink.sessionUpdate(sessionId, { lifecycle: 'running' });
-    const turn = await this.rpc!.request('turn/start', params);
-    s.turnId = turn.turn?.id ?? null;
+    s.working = true;
+    try {
+      const turn = await this.rpc!.request('turn/start', params);
+      s.turnId = turn.turn?.id ?? null;
+    } catch (e) {
+      s.working = false;
+      throw e;
+    }
   }
 
   async interrupt(sessionId: string): Promise<void> {
@@ -258,6 +346,7 @@ export class CodexAdapter implements ProviderAdapter {
         break;
       case 'turn/started':
         s.turnId = p.turn?.id ?? s.turnId;
+        s.working = true;
         break;
       case 'item/started':
         if (p.item?.type === 'fileChange' && Array.isArray(p.item.changes)) {
@@ -297,6 +386,7 @@ export class CodexAdapter implements ProviderAdapter {
         this.sink.attentionAcknowledged(sessionId, String(p.requestId), 'serverRequest/resolved');
         break;
       case 'turn/completed': {
+        s.working = false;
         const status: string = p.turn?.status;
         if (status === 'failed' && p.turn?.error?.codexErrorInfo === 'usageLimitExceeded') this.sink.usageBlocked(sessionId);
         if (s.tokens) {

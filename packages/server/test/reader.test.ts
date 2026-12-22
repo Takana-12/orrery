@@ -306,3 +306,45 @@ test('a reading that cannot tell the kind keeps the one the work had', async () 
   assert.equal(w.task(id).kind, 'report');
   assert.equal(w.task(id).humanSteps, null, 'still read as a report');
 });
+
+// ---- organizing turned off (settings.organizeReplies): every reply is shown as written ----
+
+test('with organizing off, a reply is shown as written without asking the model; work the human marks as 作業 is still read', async () => {
+  const w = world(() => ({ ...NOTHING, report: false, questions: [{ text: 'AとBどちら？', multiSelect: false, options: [{ label: 'A', description: null }, { label: 'B', description: null }] }], steps: [{ title: 'アプリを入れ直す', detail: null, command: 'npm run install-app', after: null }] }));
+  w.core.setSettings({ organizeReplies: false });
+  assert.equal(w.core.state.settings.organizeReplies, false);
+  const id = w.start();
+  w.finish(id, '直しました。npm run install-app を実行してください。AとBどちらにしますか？');
+  await w.settle();
+  assert.equal(w.calls.length, 0, 'no model reads the reply');
+  assert.equal(w.task(id).kind, 'report', 'shown like a report');
+  assert.equal(w.task(id).humanSteps, null);
+  assert.equal([...w.core.state.items.values()].filter((i) => i.status === 'pending').length, 0);
+  assert.equal(w.task(id).readTurn, w.core.state.sessions.get(id)!.lifecycleSince, 'and counted as read, so a restart does not read it again');
+
+  // The human's call on one piece of work stands over the general one.
+  w.reader.setKind(id, 'work');
+  await w.settle();
+  assert.equal(w.calls.length, 1);
+  assert.equal(w.completion(id), 'human_steps');
+  assert.equal([...w.core.state.items.values()].filter((i) => i.sessionId === id && i.status === 'pending').length, 1);
+});
+
+test('organizing turned off while a reply is being read: what was read is not used', async () => {
+  const w = world(() => ({ ...NOTHING, report: false, steps: [{ title: 'x', detail: null, command: null, after: null }] }));
+  const id = w.start();
+  w.finish(id, '直しました。アプリを再起動してください。');
+  w.reader.onChange(); // the model is asked; its answer comes back after the switch
+  w.core.setSettings({ organizeReplies: false });
+  await w.settle();
+  assert.equal(w.calls.length, 1);
+  assert.equal(w.task(id).humanSteps, null);
+  assert.equal(w.task(id).kind, 'report');
+  // Back on: the next reply is read again.
+  w.core.setSettings({ organizeReplies: true });
+  w.core.sessionUpdate(id, { lifecycle: 'running' });
+  await new Promise((r) => setTimeout(r, 5)); // a turn of its own (turns are told apart by when they ended)
+  w.finish(id, '続きです。もう一度アプリを再起動してください。');
+  await w.settle();
+  assert.equal(w.task(id).humanSteps?.length, 1);
+});

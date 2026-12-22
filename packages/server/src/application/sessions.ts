@@ -3,12 +3,14 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
 import { basename, isAbsolute, resolve } from 'node:path';
-import { APPROVAL_MODES, composeFirstMessage, type ApprovalMode, type AttentionAnswer, type ProviderId, type Settings } from '#core';
+import { APPROVAL_MODES, cleanAliases, composeFirstMessage, foldName, namesOf, type ApprovalMode, type AttentionAnswer, type GuardLevel, type ProviderId, type Settings } from '#core';
 import type { WorktreeInfo } from '../infrastructure/worktree.ts';
 import { runCommand } from '../infrastructure/shell.ts';
 import { chooseCommandDir, insideRoots, labelOf, lead, trimLead, type DirChoice, type DirOption } from './command-dir.ts';
 import type { Assistant, CommandReading } from './assistant.ts';
 import { HttpError } from './errors.ts';
+import type { Guard } from './guard.ts';
+import type { Held } from './held.ts';
 import type { Journal } from './journal.ts';
 import type { Knowledge } from './knowledge.ts';
 import { message, mustProject, mustProvider, mustSession } from './runtime.ts';
@@ -49,6 +51,8 @@ export interface StartSessionInput {
    * variables go with the work, also when it is resumed later.
    */
   scheduleId?: string;
+  /** Started from the phone: what is asked about whatever its approval setting says (guard.ts). */
+  guarded?: GuardLevel;
   /** Provider-specific extras, passed through to the adapter untouched. */
   codex?: unknown;
   claude?: unknown;
@@ -70,6 +74,10 @@ export interface SessionDeps {
   knowledge: Knowledge;
   /** Folder agents may read without asking (files the human attached). */
   attachmentsDir: string;
+  /** Which work was steered from the phone. */
+  guard?: Guard;
+  /** Instructions accepted but not yet with the agent, so a restart can say which were never sent. */
+  held?: Held;
 }
 
 export class Sessions {
@@ -99,15 +107,22 @@ export class Sessions {
     return this.rt.core.renameProject(projectId, name);
   }
 
-  setProjectOptions(projectId: string, options: { useWorktree?: unknown; preamble?: unknown; approvalMode?: unknown; captureKnowledge?: unknown; description?: unknown }): void {
+  setProjectOptions(projectId: string, options: { useWorktree?: unknown; preamble?: unknown; approvalMode?: unknown; captureKnowledge?: unknown; description?: unknown; aliases?: unknown }): void {
     mustProject(this.rt, projectId);
     if (options.approvalMode !== undefined && !APPROVAL_MODES.includes(options.approvalMode as ApprovalMode)) throw new HttpError(400, '承認の任せ方が不正です');
+    // A name that already means another workspace would send work to the wrong one.
+    if (options.aliases !== undefined) for (const alias of cleanAliases(options.aliases)) {
+      const k = foldName(alias);
+      const owner = [...this.rt.core.state.projects.values()].find((p) => p.id !== projectId && namesOf(p).some((n) => foldName(n.text) === k));
+      if (owner) throw new HttpError(409, `「${alias}」は、すでに ${owner.name} を指す名前です`);
+    }
     this.rt.core.setProjectOptions(projectId, {
       approvalMode: options.approvalMode as ApprovalMode | undefined,
       useWorktree: options.useWorktree === undefined ? undefined : options.useWorktree !== false,
       captureKnowledge: options.captureKnowledge === undefined ? undefined : options.captureKnowledge !== false,
       preamble: options.preamble === undefined ? undefined : String(options.preamble ?? ''),
       description: options.description === undefined ? undefined : String(options.description ?? ''),
+      aliases: options.aliases === undefined ? undefined : cleanAliases(options.aliases),
     });
   }
 
@@ -150,6 +165,8 @@ export class Sessions {
       // The new-work screen may choose for this one piece of work; otherwise the project's setting (default: the agent's review).
       approvalMode: APPROVAL_MODES.includes(input.approvalMode as ApprovalMode) ? input.approvalMode : project.approvalMode ?? 'auto',
     });
+    // Before it is queued: the first call the agent makes is already judged.
+    if (input.guarded) this.d.guard?.set(s.id, input.guarded);
     if (!given) {
       // Name it in the background; the provisional name (start of the instruction) stays if this fails.
       this.pendingTitles.add(s.id);
@@ -174,11 +191,13 @@ export class Sessions {
     const preferences = knowledge.preferencesFor(input.projectId, input.prompt);
     knowledge.heard(s.id, input.prompt);
     const also = this.alsoIn(s);
-    const base = { sessionId: s.id, cwd: s.cwd, readDirs: [attachmentsDir], extraDirs: also.map((p) => p.rootPath), model: s.requestedModel, effort: s.effort, approvalMode: s.approvalMode, planMode: input.planMode, codex: input.codex, claude: input.claude };
+    const base = { sessionId: s.id, cwd: s.cwd, readDirs: [attachmentsDir], extraDirs: also.map((p) => p.rootPath), model: s.requestedModel, effort: s.effort, approvalMode: s.approvalMode, guarded: this.guardedOf(s.id), planMode: input.planMode, codex: input.codex, claude: input.claude };
     const made = wt;
     const ready = made ? workspaces.materialize(made, root) : Promise.resolve();
     ready.catch(() => {});
+    this.d.held?.set(s.id, input.prompt);
     scheduler.enqueue(s.id, async () => {
+      this.d.held?.set(s.id, null);
       try {
         await ready;
       } catch (e) {
@@ -200,6 +219,14 @@ export class Sessions {
       await rt.adapters[s.provider].startSession({ ...base, prompt: composeFirstMessage(preamble, input.prompt), shownPrompt: preamble ? input.prompt : undefined, env: this.envOf(s) });
     });
     return s.id;
+  }
+
+  /** What it is held to because it was steered from the phone (guard.ts); null: only its own setting. */
+  guardOf(sessionId: string): GuardLevel | null { return this.d.guard?.levelOf(sessionId) ?? null; }
+
+  /** Asked at every call, so a change reaches a process that is already running. */
+  private guardedOf(sessionId: string): () => GuardLevel | null {
+    return () => this.guardOf(sessionId);
   }
 
   /** The environment the work's agent and commands get: its project's, plus its schedule's own when a schedule started it. */
@@ -236,7 +263,10 @@ export class Sessions {
 
   cancelDeferred(sessionId: string): void {
     mustSession(this.rt, sessionId);
-    if (this.deferred.delete(sessionId)) this.rt.notify();
+    if (this.deferred.delete(sessionId)) {
+      this.d.held?.set(sessionId, null);
+      this.rt.notify();
+    }
   }
 
   /**
@@ -278,6 +308,7 @@ export class Sessions {
       const held = this.deferred.get(sessionId);
       // Several held instructions are one turn; the last submitted effort applies to that combined turn.
       this.deferred.set(sessionId, { text: held ? `${held.text}\n\n${text}` : text, effort, previousEffort: held ? held.previousEffort : previousEffort });
+      this.d.held?.set(sessionId, this.deferred.get(sessionId)!.text);
       saveEffort();
       rt.notify();
       return { resumed: false, queued: false, deferred: true };
@@ -287,7 +318,9 @@ export class Sessions {
     saveEffort();
     if (s.archived) rt.core.setArchived(sessionId, false);
     if (automatic) this.automaticResumes.add(sessionId);
+    if (!automatic) this.d.held?.set(sessionId, text);
     this.d.scheduler.enqueue(sessionId, async () => {
+      if (!automatic && !this.deferred.has(sessionId)) this.d.held?.set(sessionId, null);
       this.automaticResumes.delete(sessionId);
       if (automatic && !rt.core.state.settings.autoResumeOnLimit) {
         rt.core.sessionUpdate(sessionId, { lifecycle: 'interrupted', usageResume: null });
@@ -304,7 +337,7 @@ export class Sessions {
       }
       try {
         await this.d.workspaces.reopen(sessionId);
-        await adapter.startSession({ sessionId, cwd: s.cwd, prompt: text, readDirs: [this.d.attachmentsDir], extraDirs: this.alsoIn(s).map((p) => p.rootPath), resumeProviderSessionId: s.providerSessionId, model: s.model ?? s.requestedModel, effort, approvalMode: s.approvalMode, env: this.envOf(s) });
+        await adapter.startSession({ sessionId, cwd: s.cwd, prompt: text, readDirs: [this.d.attachmentsDir], extraDirs: this.alsoIn(s).map((p) => p.rootPath), resumeProviderSessionId: s.providerSessionId, model: s.model ?? s.requestedModel, effort, approvalMode: s.approvalMode, guarded: this.guardedOf(sessionId), env: this.envOf(s) });
         effortApplied();
       } catch (e) {
         if (s.effort === effort && !this.deferred.has(sessionId)) rt.core.sessionUpdate(sessionId, { effort: previousEffort });
@@ -324,6 +357,7 @@ export class Sessions {
     } else this.rt.core.sessionUpdate(sessionId, { usageResume: null });
     if (this.d.scheduler.cancel(sessionId)) {
       // Still waiting for a slot: nothing was sent to any agent yet.
+      if (!this.deferred.has(sessionId)) this.d.held?.set(sessionId, null);
       this.rt.core.sessionUpdate(sessionId, { lifecycle: 'interrupted', lastTurnOutcome: 'interrupted' });
       return;
     }

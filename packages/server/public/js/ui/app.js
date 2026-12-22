@@ -1,16 +1,19 @@
-// The render loop: rail + the screen the address asks for, redrawn whenever the store says something changed.
+// The render loop: the corner + the screen the address asks for, redrawn whenever the store says something changed.
 // Also what belongs to the page as a whole: notifications and the keyboard.
+import { dropArrivedSending } from '../logic/actions.js';
 import { openChat } from '../logic/chats.js';
 import { isSendKey } from '../logic/send-key.js';
 import { routeKey } from '../logic/route.js';
-import { neighbour } from '../logic/selectors.js';
+import { neighbour, workOrder } from '../logic/selectors.js';
 import { store } from '../logic/store.js';
+import { drawCorner } from './corner.js';
 import { $, el, sync } from './dom.js';
 import { icon } from './icons.js';
-import { renderRail } from './rail.js';
-import { toggleRail } from './rail-resize.js';
+import { drawLimits } from './limits.js';
+import { closeMenus } from './menu.js';
 import { chatRoom, drawChats } from './side-chat.js';
 import { go, render, route, ui } from './shell.js';
+import { sunTravels } from './sun.js';
 import { drawVoice, mountVoice, voiceKey } from './voice-layer.js';
 import { kindOf } from './vocabulary.js';
 import { archiveView } from './views/archive.js';
@@ -27,16 +30,23 @@ function draw() {
   if (!store.state) return;
   const r = route();
   const key = routeKey(r);
+  // Between home and any other screen, the sun goes along.
+  const wasHome = document.body.dataset.view === 'inbox';
+  const travel = ui.view && wasHome !== (r.view === 'inbox') ? sunTravels() : null;
   document.body.dataset.view = r.view;
-  renderRail(r);
+  dropArrivedSending();
+  drawCorner(r);
   if (!ui.view || ui.view.key !== key) {
+    if (ui.view && ui.view.key !== 'missing') closeMenus();
     ui.view = r.view === 'session' ? sessionView(r.id) : r.view === 'archive' ? archiveView() : r.view === 'settings' ? settingsView() : r.view === 'knowledge' ? knowledgeView() : r.view === 'knowledge-tune' ? knowledgeTuneView() : r.view === 'usage' ? usageView() : r.view === 'env' ? envView(r.id) : r.view === 'schedules' ? schedulesView() : homeView();
     $('main').scrollTop = 0;
   }
   ui.view.update(r);
-  // The same number as the rail's first lamp: requests to answer plus work whose remaining steps are the human's.
+  travel?.();
+  // What is the human's move: requests to answer plus work whose remaining steps are the human's.
   const n = store.state.counts.needsAttention + store.state.counts.humanTasks;
   if (r.view !== 'session') document.title = n ? `(${n}) 要対応 — Orrery` : 'Orrery';
+  drawLimits();
   drawNotices();
   drawChats();
   drawVoice();
@@ -57,7 +67,7 @@ function drawShutdown() {
 /** Short messages about something that happened away from where the human is looking (see store.notice). */
 function drawNotices() {
   sync($('notices'), store.notices, (n) => n.id, (n) => n.text, (n) =>
-    el('div', { class: `notice ${n.tone}` }, icon(n.tone === 'bad' ? 'error' : 'info', n.tone === 'bad' ? 's red' : 's'), el('span', {}, n.text),
+    el('div', { class: `notice ${n.tone}` }, icon(n.tone === 'bad' ? 'error' : 'info', n.tone === 'bad' ? 's red' : 's'), el('span', {}, n.text, n.action && el('button', { type: 'button', class: 'quiet act', onclick: () => { store.dismissNotice(n.id); n.action.run(); } }, n.action.label)),
       el('button', { type: 'button', class: 'quiet ib', title: '閉じる', 'aria-label': '閉じる', onclick: () => store.dismissNotice(n.id) }, icon('x', 's'))));
 }
 
@@ -102,12 +112,6 @@ function onKey(e) {
     e.preventDefault();
     return void openChat(chatRoom());
   }
-  // Ctrl+B shuts or reopens the rail, from anywhere, even while typing. Held down, it does not flicker.
-  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'b') {
-    e.preventDefault();
-    if (!e.repeat) toggleRail();
-    return;
-  }
   // Ctrl+U usage, Ctrl+H archive, Ctrl+, settings: from anywhere, even while typing.
   const jump = { ',': '#/settings', u: '#/usage', h: '#/archive' }[e.key.toLowerCase()];
   if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && jump) {
@@ -115,7 +119,7 @@ function onKey(e) {
     return void go(jump);
   }
   if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey && route().view === 'session') {
-    const order = [...document.querySelectorAll('.rail .strip')].map((n) => n.dataset.key);
+    const order = workOrder(store.state);
     if (order.length > 1) {
       e.preventDefault();
       ui.focusComposer = true;

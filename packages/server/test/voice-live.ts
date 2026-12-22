@@ -61,7 +61,7 @@ if (args.includes('--live')) {
   const rt = { core, closing: false, notify: () => {}, adapters: {} } as unknown as Runtime;
   const speech = new ChosenSpeech(process.env.VOICE_MODELS_DIR ?? join(root, '.control-room/models'), () => {}, () => process.env.VOICE_MODEL);
   await speech.prepare();
-  const voice = new Voice(rt, { speech, assistant: {} as never, accounts: {} as never });
+  const voice = new Voice(rt, { speech, assistant: {} as never, accounts: {} as never, routing: {} as never });
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const toPcm = (piece: Float32Array) => {
     const b = Buffer.alloc(piece.length * 2);
@@ -121,7 +121,7 @@ if (stream) {
   await speech.prepare();
   const assistant = new Assistant(rt, claude as never, { claude: claude as never });
   const accounts = { view: () => ({ claude: { loggedIn: true }, codex: { loggedIn: false } }), listModels: () => claude.listModels() };
-  const voice = new Voice(rt, { speech, assistant, accounts: accounts as never });
+  const voice = new Voice(rt, { speech, assistant, accounts: accounts as never, routing: { route: () => ({ kind: 'unknown', heard: '', near: [], candidates: [] }) } });
   await claude.listModels();
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const PIECE = SPEECH_SAMPLE_RATE / 4;

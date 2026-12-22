@@ -1,6 +1,7 @@
 // The boundary between the core and a provider (Claude, Codex, later ACP or a hooks bridge).
 // Adapters translate provider-native events into these calls and never decide policy.
 import type { ControlCore, OpenAttention } from './core.ts';
+import type { GuardLevel } from './guard.ts';
 import type { ApprovalMode, ProviderId } from './types.ts';
 
 /** Differences between providers are reported honestly and shown in the UI, not papered over. */
@@ -53,6 +54,11 @@ export interface StartSessionRequest {
    * Claude: added to its working directories. Codex: made writable in its workspace sandbox.
    */
   extraDirs?: string[];
+  /**
+   * Work steered from the phone, asked at every tool call (it can change while the work runs): which calls go to the human
+   * whatever the mode or the saved rules say (guard.ts). Null: none.
+   */
+  guarded?: () => GuardLevel | null;
   /** Project environment variables (already decrypted) for the agent's commands. Never logged by adapters. */
   env?: Record<string, string>;
   /**

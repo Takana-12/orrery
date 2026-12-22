@@ -4,6 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import type { CoreEvent, EventStore, StoredEvent } from './events.ts';
 import { apply, fold } from './reducer.ts';
+import { cleanAliases } from './place.ts';
 import { APPROVAL_MODES, PROJECT_DESCRIPTION_MAX, PROVIDER_IDS, TASK_KINDS, enabledProviders } from './types.ts';
 import type {
   AgentSession,
@@ -125,10 +126,10 @@ export class ControlCore {
     return clean;
   }
 
-  setProjectOptions(projectId: string, options: { useWorktree?: boolean; preamble?: string; approvalMode?: ApprovalMode; captureKnowledge?: boolean; description?: string }): void {
+  setProjectOptions(projectId: string, options: { useWorktree?: boolean; preamble?: string; approvalMode?: ApprovalMode; captureKnowledge?: boolean; description?: string; aliases?: string[] }): void {
     const p = this.state.projects.get(projectId);
     if (!p) throw new Error('unknown project');
-    const change: { useWorktree?: boolean; preamble?: string; approvalMode?: ApprovalMode; captureKnowledge?: boolean; description?: string } = {};
+    const change: { useWorktree?: boolean; preamble?: string; approvalMode?: ApprovalMode; captureKnowledge?: boolean; description?: string; aliases?: string[] } = {};
     if (options.approvalMode !== undefined) {
       if (!APPROVAL_MODES.includes(options.approvalMode)) throw new Error('unknown approval mode');
       if (options.approvalMode !== p.approvalMode) change.approvalMode = options.approvalMode;
@@ -142,6 +143,10 @@ export class ControlCore {
     if (options.description !== undefined) {
       const description = String(options.description ?? '').trim().slice(0, PROJECT_DESCRIPTION_MAX);
       if (description !== (p.description ?? '')) change.description = description;
+    }
+    if (options.aliases !== undefined) {
+      const aliases = cleanAliases(options.aliases);
+      if (JSON.stringify(aliases) !== JSON.stringify(p.aliases ?? [])) change.aliases = aliases;
     }
     if (Object.keys(change).length) this.emit({ type: 'project.options_changed', projectId, ...change });
   }
@@ -292,6 +297,7 @@ export class ControlCore {
     if (patch.minFreeMemoryMB !== undefined) next.minFreeMemoryMB = Math.min(65536, Math.max(0, Math.floor(Number(patch.minFreeMemoryMB)) || 0));
     if (patch.confirmCommands !== undefined) next.confirmCommands = patch.confirmCommands !== false;
     if (patch.autoResumeOnLimit !== undefined) next.autoResumeOnLimit = patch.autoResumeOnLimit !== false;
+    if (patch.organizeReplies !== undefined && (patch.organizeReplies !== false) !== (this.state.settings.organizeReplies !== false)) next.organizeReplies = patch.organizeReplies !== false;
     if (patch.preamble !== undefined) next.preamble = String(patch.preamble ?? '').slice(0, 20000);
     if (patch.sideChat !== undefined && patch.sideChat !== null && typeof patch.sideChat === 'object') {
       const c = patch.sideChat as Partial<Settings['sideChat']>;
@@ -320,6 +326,7 @@ export class ControlCore {
       const c = patch.voice as Partial<VoiceSettings>;
       const now = this.state.settings.voice;
       const v: VoiceSettings = { ...now, plannerAi: { ...now.plannerAi }, confirm: c.confirm === undefined ? now.confirm : c.confirm !== false };
+      if (c.confirmNamed !== undefined) v.confirmNamed = c.confirmNamed === true;
       if (c.recognizer !== undefined) v.recognizer = String(c.recognizer ?? '').trim().slice(0, 60);
       if (c.words !== undefined) v.words = voiceWords(c.words);
       if (c.plannerAi && typeof c.plannerAi === 'object') {

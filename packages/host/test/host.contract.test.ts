@@ -43,6 +43,17 @@ test('host: it says which OS it is, in the words the rest of the code uses', () 
   assert.equal(host.executableName('claude'), host.os === 'windows' ? 'claude.exe' : 'claude');
 });
 
+test('host: it lists the copies of an agent the desktop apps keep: full paths that exist, or none', async () => {
+  for (const agent of ['claude', 'codex'] as const) {
+    for (const path of await host.agentAppPrograms(agent)) assert.ok(isAbsolute(path) && existsSync(path), path);
+  }
+});
+
+test('host: it says where the Tailscale command is, or that there is none', () => {
+  const bin = host.tailscaleBin();
+  assert.ok(bin === null || isAbsolute(bin));
+});
+
 test('host: it can open a file or folder, or show it in its folder (not run here: it would open a window)', () => {
   assert.equal(typeof host.openPath, 'function');
   assert.equal(host.openPath.length, 2);

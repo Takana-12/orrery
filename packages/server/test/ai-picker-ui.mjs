@@ -33,6 +33,10 @@ localStorage.setItem('crProvider', 'claude');
 localStorage.setItem('crChoice:claude', JSON.stringify({model: 'opus', effort: 'medium'}));
 await Promise.all(['claude', 'codex'].map(ensureModels));
 document.querySelector('#fixture').append(newWorkForm().node);
+// The other choices come with the words.
+const box = document.querySelector('#fixture textarea');
+box.value = '直して';
+box.dispatchEvent(new Event('input', { bubbles: true }));
 window.ready = true;
 </script></html>`;
 const server = createServer((req, res) => {
@@ -99,7 +103,12 @@ try {
   await hover(model('sonnet'));
   assert.deepEqual(await choice(), { model: 'opus', effort: 'medium' }, 'hover does not change the choice');
   assert.equal(await run(`document.querySelector('${effort} .fx-word').textContent`), '中');
-  assert.equal(await run(`document.querySelector('${effort}').getBoundingClientRect().left > document.querySelector('${sub}').getBoundingClientRect().right`), true);
+  // Beside the models, on whichever side there is room: the agents, the models and the effort never lie over each other.
+  assert.equal(await run(`(() => {
+    const [e, m, a] = ['${effort}', '${sub}', '.ai-menu'].map((x) => document.querySelector(x).getBoundingClientRect());
+    const apart = (p, q) => p.left >= q.right || q.left >= p.right;
+    return apart(e, m) && apart(m, a) && apart(e, a) && [e, m, a].every((r) => r.left >= 0 && r.right <= innerWidth);
+  })()`), true, 'side by side, inside the window');
   assert.equal(await run('!!document.querySelector(".ai-menu > .fx")'), true, 'original gauge remains');
   await screenshot('model-effort-light');
   await click(`${effort} .fx-bar:nth-child(3)`);

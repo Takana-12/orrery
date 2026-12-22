@@ -32,6 +32,11 @@ export interface Project {
    * which workspace a spoken request belongs to. Empty = not written; the AI then has only the name, folder and recent work.
    */
   description: string;
+  /**
+   * Other ways its name is written: misheard spellings above all ("orally" for Orrery). A request that begins with one
+   * belongs here (place.ts). Learnt when the human puts a request right, and edited in settings.
+   */
+  aliases: string[];
 }
 
 /** What the human wants achieved. Completion is judged against this, not against "the agent stopped talking". */
@@ -178,18 +183,30 @@ export interface Settings {
    * plan usage is shown and watched. Absent (older settings): every provider. See enabledProviders().
    */
   providers?: ProviderId[];
+  /**
+   * Read each finished reply for what it leaves the human (steps, questions, things to look at) and list them. False:
+   * every reply is shown as the agent wrote it, like a report, and no model reads it (a work the human marks as 作業
+   * is still read). Absent (older settings): on.
+   */
+  organizeReplies?: boolean;
 }
 
 export interface VoiceSettings {
   /** AI that reads the spoken request and decides the workspace, agent and model of each piece of work. */
   plannerAi: SideChatModel;
-  /** Show what was understood and wait for the human's go before starting. Off: the work starts by itself. */
+  /** Wait for the human's go before a spoken reply is sent. Off: it goes by itself. */
   confirm: boolean;
+  /**
+   * Wait for the human's go even where a request names its workspace. Left out or false: such work starts by itself
+   * after a moment. Work whose workspace is not certain is always asked about, whatever this says.
+   */
+  confirmNamed?: boolean;
   /** Which speech recogniser reads the recording (an id of the server's speech models). Left out: the default. */
   recognizer?: string;
   /**
    * Words the human uses that a recogniser cannot know (names of products, people, tools), one per line. What was
-   * heard is written with these spellings ("オーラリー" -> "Orrery").
+   * heard is written with these spellings ("オーラリー" -> "Orrery"). A line may also say outright what a misheard
+   * spelling stands for: "turn scale→Tailscale".
    */
   words?: string;
 }

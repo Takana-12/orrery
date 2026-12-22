@@ -9,6 +9,7 @@ import { stamp } from '../../logic/format.js';
 import { DAY, HOOK_WORD, SCRIPT_TEMPLATE, draftEnv, draftOf, draftProblem, missingOf, missingText, newScheduleId, nextText, ruleText, runLook, schedulesOf } from '../../logic/schedules.js';
 import { SCHEDULE_INTERVAL_MAX, SCHEDULE_INTERVAL_MIN } from '../../logic/schedule-rule.js';
 import { store } from '../../logic/store.js';
+import { wantArchive } from '../../logic/archive.js';
 import { aiPicker } from '../ai-picker.js';
 import { confirmAction } from '../command-dialog.js';
 import { $, el, put, sync } from '../dom.js';
@@ -314,13 +315,15 @@ export function schedulesView() {
   const formOf = (id) => forms.get(id) ?? forms.set(id, form(id)).get(id);
 
   $('main').replaceChildren(el('div', { class: 'pad schedules' },
-    el('h1', {}, icon('clock', 'l'), 'スケジュール', el('button', { class: 'quiet narrow-only', onclick: () => go('#/') }, icon('back', 's'), '戻る')),
+    el('h1', {}, icon('clock', 'l'), 'スケジュール'),
     list, none, fresh, noProject, el('div', { class: 'stepper end' }, add), howTo));
 
   return {
     key: 'schedules',
     update() {
       const all = schedulesOf(store.state);
+      // The work a past run started, or the work that made a schedule, may have been put away since.
+      if (all.some((x) => x.runs?.length || x.source)) void wantArchive();
       const openId = store.scheduleOpen;
       for (const id of forms.keys()) if (id !== openId) forms.delete(id);
       const sessions = store.state.sessions;

@@ -1,7 +1,7 @@
 // macOS: process groups for ownership (job.ts), the login keychain for secrets (keychain.ts), and the tools every
 // Mac has (ps, vm_stat, open, osascript) for the rest.
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { accessSync, constants } from 'node:fs';
+import { accessSync, constants, globSync } from 'node:fs';
 import { freemem, homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import type { Host } from '../types.ts';
@@ -36,6 +36,20 @@ export const host: Host = {
       if (dir && isExecutable(join(dir, base))) return join(dir, base);
     }
     return null;
+  },
+  async agentAppPrograms(agent) {
+    if (agent === 'codex') return ['/Applications/Codex.app/Contents/Resources/codex'].filter(isExecutable);
+    const kept = join(homedir(), 'Library', 'Application Support', 'Claude', 'claude-code');
+    try {
+      return globSync(['*/claude.app/Contents/MacOS/claude', '*/claude'], { cwd: kept }).map((p) => join(kept, p)).filter(isExecutable);
+    } catch {
+      return [];
+    }
+  },
+  tailscaleBin() {
+    // The app carries the command inside itself; the one on PATH is there only when the person installed it.
+    const inApp = '/Applications/Tailscale.app/Contents/MacOS/Tailscale';
+    return isExecutable(inApp) ? inApp : host.findExecutable('tailscale');
   },
   /** os.freemem() counts only pages nothing has touched, which on a Mac is next to nothing even when memory is plentiful. */
   freeMemoryBytes() {

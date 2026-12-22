@@ -5,6 +5,7 @@
 //   think   what was said is being read: a slow breath, the planets turning faster, the light turned blue (--think)
 //   rest    nothing is happening (the plan is shown, or an error): one still frame, no loop
 //   home    the home screen's sun: lit, with a calm, self-made swell, the same whether or not anything goes or waits
+//   small   the same sun in the corner of the other screens (ui/sun.js): lit the same, but one still frame, no loop
 // Every change of mode is eased, never cut: the colour, the breath, the speed of the orbits and the glow all blend from
 // one mode's to the next (the blue of "think" fades back to the accent over about a second). Waking from home into
 // listening or thinking (the home screen's sphere taking the voice), the sphere also springs out a little.
@@ -18,7 +19,9 @@ const TAU = Math.PI * 2;
 /** How awake the sphere is in each mode (0 dim .. 1 lit). */
 const GLOW = { wait: 0.25, rest: 0.55 };
 const glowOf = (mode) => GLOW[mode] ?? 1;
-const still = (mode) => mode === 'rest'; // modes that settle into one frame and stop redrawing
+const still = (mode) => mode === 'rest' || mode === 'small'; // modes that settle into one frame and stop redrawing
+/** The middle of home's own swell: what the small sun stays at, so that nothing jumps between the two. */
+const CALM = 0.14;
 
 /** Resolve a CSS colour (a custom property's value) to [r, g, b] by letting the canvas parse it. */
 function rgbOf(g, css) {
@@ -32,7 +35,7 @@ const rgba = ([r, g, b], a) => `rgb(${r} ${g} ${b} / ${Math.max(0, Math.min(1, a
 const mix = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
 
 /**
- * Returns { node, set(mode, level?), hover(on) }. `level()` gives the voice's loudness, 0..1. `orbits: false` draws the sphere
+ * Returns { node, set(mode, level?), hover(on), recolour() }. `level()` gives the voice's loudness, 0..1. `orbits: false` draws the sphere
  * alone (the home screen draws its own orbits, one point per thing that waits for the human).
  */
 export function voiceOrb({ orbits = true } = {}) {
@@ -47,6 +50,7 @@ export function voiceOrb({ orbits = true } = {}) {
   let speed = 0.5; // how fast the orbits turn, eased
   let tone = 0; // how far the light has turned from the accent to the thinking blue (0..1), eased
   let last = 0;
+  let t = 0; // seconds it has been drawn for: it goes on from where it stopped
   let c = null;
   let hovered = false;
   let bounce = 0; // the spring the pointer sets off: how far the sphere is out of its size (0 at rest)
@@ -110,11 +114,11 @@ export function voiceOrb({ orbits = true } = {}) {
   };
 
   const paint = (now) => {
-    const t = now / 1000;
     const dt = Math.min(0.05, last ? (now - last) / 1000 : 0.016);
     last = now;
+    t += dt;
     // home has no microphone: its own slow, uneven swell stands in for a voice
-    const heard = mode === 'listen' ? level() : mode === 'home' ? 0.14 + 0.08 * Math.sin(t * 0.9) + 0.05 * Math.sin(t * 2.3 + 1) : 0;
+    const heard = mode === 'listen' ? level() : mode === 'home' ? CALM + 0.08 * Math.sin(t * 0.9) + 0.05 * Math.sin(t * 2.3 + 1) : mode === 'small' ? CALM : 0;
     energy += (heard - energy) * (heard > energy ? 0.4 : 0.09);
     glow += (glowOf(mode) - glow) * 0.08;
     // Into thinking quickly (it is an answer to what was just said), out of it slowly (a glide back, not a cut).
@@ -181,10 +185,13 @@ export function voiceOrb({ orbits = true } = {}) {
   };
 
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  /** At its calmest a frame every IDLE_MS is enough: nobody sees the difference, and the PC stays quiet. */
+  const IDLE_MS = 32;
   const loop = (now) => {
+    if (mode === 'home' && last && now - last < IDLE_MS && Math.abs(bounce) + Math.abs(spring) + sway + tone < 0.01) return void (raf = requestAnimationFrame(loop));
     paint(now);
     // At rest (and idle) the picture settles (the glow eases to its level) and then stops being redrawn.
-    const settled = still(mode) && Math.abs(glow - glowOf(mode)) < 0.01 && energy < 0.01 && tone < 0.01 && Math.abs(bounce) + Math.abs(spring) + sway < 0.01;
+    const settled = still(mode) && Math.abs(glow - glowOf(mode)) < 0.01 && Math.abs(energy - (mode === 'small' ? CALM : 0)) < 0.01 && tone < 0.01 && Math.abs(bounce) + Math.abs(spring) + sway < 0.01;
     raf = settled || reduced.matches || !node.isConnected ? 0 : requestAnimationFrame(loop);
   };
 
@@ -194,12 +201,18 @@ export function voiceOrb({ orbits = true } = {}) {
       if (levelFn) level = levelFn;
       const woke = mode !== next;
       // The home screen's sphere taking the voice: a soft "whoomph" out of its calm.
-      if (woke && mode === 'home' && next !== 'rest' && !reduced.matches) spring += 9;
+      if (woke && mode === 'home' && !still(next) && !reduced.matches) spring += 9;
       mode = next;
-      if (!woke && raf) return;
+      if (!woke && c && (raf || still(mode))) return;
       c = colours(); // the theme may have changed since the last time
       fit();
-      if (reduced.matches) { glow = glowOf(mode); energy = 0; tone = mode === 'think' ? 1 : 0; speed = mode === 'think' ? 1.9 : 0.5; }
+      if (reduced.matches) { glow = glowOf(mode); energy = mode === 'home' || mode === 'small' ? CALM : 0; tone = mode === 'think' ? 1 : 0; speed = mode === 'think' ? 1.9 : 0.5; }
+      if (!raf) { last = 0; raf = requestAnimationFrame(loop); }
+    },
+    /** The theme changed: its colours are read again. */
+    recolour() {
+      if (!c) return;
+      c = colours();
       if (!raf) { last = 0; raf = requestAnimationFrame(loop); }
     },
     hover(on) {

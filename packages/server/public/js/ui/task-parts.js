@@ -268,7 +268,7 @@ export function verdictNodes(s) {
   const recheck = t.checkCommand && s.lifecycle === 'turn_finished' && !t.validating && el('button', { onclick: () => act(id, 'check') }, icon('restore', 's'), '検証をやり直す');
   if (s.completion === 'accepted') return [el('div', { class: 'verdict-line' }, icon(def.icon, def.tone), el('strong', {}, def.word), el('button', { onclick: () => act(id, 'reopen') }, icon('restore', 's'), '作業に戻す')), evidence];
   if (s.completion === 'validating') return [el('div', { class: 'verdict-line' }, icon(def.icon, `${def.tone} spin`), el('strong', {}, def.word), el('code', {}, t.checkCommand))];
-  if (s.completion === 'candidate') return [el('div', { class: 'verdict-line' }, icon(def.icon, def.tone), el('strong', {}, def.word), el('span', { class: 'note' }, '右上の「完了にする」で片付けられます。'), recheck), evidence];
+  if (s.completion === 'candidate') return [el('div', { class: 'verdict-line' }, icon(def.icon, def.tone), el('strong', {}, def.word), el('span', { class: 'note' }, '右上の ✓ で完了にできます。'), recheck), evidence];
   if (s.completion === 'needs_fix') {
     const auto = t.autoFix ? (t.fixRounds >= t.maxFixRounds ? `自動の修正依頼は上限の${t.maxFixRounds}回に達しました。` : `エージェントに修正を依頼します（${t.fixRounds}/${t.maxFixRounds}回）。`) : '下の欄から修正を指示できます。';
     return [el('div', { class: 'verdict-line' }, icon(def.icon, def.tone), el('strong', { class: 'red' }, def.word), el('span', { class: 'note' }, auto), recheck), evidence];

@@ -4,8 +4,8 @@ import { icon } from './icons.js';
 
 const menus = new WeakMap();
 
-/** The control a node inside an open menu belongs to; a node outside any menu is returned as it is. */
-export const menuAnchor = (node) => node?.closest?.('.menu')?.anchor ?? node;
+/** A menu belongs to the screen it was opened on: it goes when another one comes. */
+export const closeMenus = () => document.querySelectorAll('.menu:popover-open').forEach((m) => m.hidePopover());
 
 /**
  * fill({ close, repaint, menu }) returns the menu's children. repaint(selector) rebuilds it and focuses the match.
@@ -21,7 +21,6 @@ export function openMenu(anchor, fill, label, cls = '') {
   if (performance.now() - (anchor._closedAt ?? 0) < 200) return; // the click that just dismissed it
   const m = el('div', { class: `menu ${cls}`.trim(), popover: 'auto', role: 'menu', 'aria-label': label });
   menus.set(anchor, m);
-  m.anchor = anchor; // the menu lives in <body>; this says where it was opened from (menuAnchor)
   const close = () => { if (m.isConnected) m.hidePopover(); };
   const repaint = (focus) => { put(m, fill({ close, repaint, menu: m })); if (focus) m.querySelector(focus)?.focus(); };
   m.addEventListener('toggle', (e) => {

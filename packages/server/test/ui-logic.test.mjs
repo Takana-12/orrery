@@ -4,12 +4,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { store } from '../public/js/logic/store.js';
-import { composerChoice, ensureModels, sessionEfforts } from '../public/js/logic/ai.js';
+import { composerChoice, ensureModels, modelsOf, refreshModels, renewModels, sessionEfforts } from '../public/js/logic/ai.js';
 import { act, collectAnswers, startWork, addProjectFromFolder, renameProject, runStep, sendAnswer, sendMessage, setProjectApproval, setProjectDescription, setProjectPreamble, setProjectWorktree, setStep, shutdownApp, startAppUpdate, checkAppUpdate } from '../public/js/logic/actions.js';
 import { fullStamp, leftTone, stamp } from '../public/js/logic/format.js';
-import { ARCHIVE_FOLD, advanceAccordion, archiveModel, busyCount, checkGroups, inInbox, inboxModel, inboxStepIndexes, isOpen, limitsModel, newVersionText, railModel, sessionModel, workStepsModel } from '../public/js/logic/selectors.js';
+import { ARCHIVE_FOLD, advanceAccordion, archiveModel, busyCount, checkGroups, inInbox, inboxModel, inboxStepIndexes, isOpen, limitsModel, newVersionText, sessionModel, workGroups, workOrder, workStepsModel } from '../public/js/logic/selectors.js';
 import { parseRoute, routeKey } from '../public/js/logic/route.js';
-import { arcEntries, arcSpots, assignRings, orbitEntries } from '../public/js/logic/orbits.js';
+import { arcEntries, arcPlaces, assignRings, cornerEntries, doneEntry, orbitEntries } from '../public/js/logic/orbits.js';
 import { excerpt, leadInText, looksLikeCommand, toolSummary } from '../public/js/logic/text.js';
 import { inline, parseMarkdown, plainText } from '../public/js/logic/markdown.js';
 
@@ -220,7 +220,7 @@ test("running a step's command shows at once, never archives by itself, and a re
   assert.ok(store.notices.length, 'and said');
 });
 
-test('the rail and the session screen are derived from the same picture', () => {
+test('the groups of all work and the session screen are derived from the same picture', () => {
   const state = snapshot([
     sess('wait', { lifecycle: 'waiting_for_user', completion: 'working' }),
     sess('steps', { completion: 'human_steps' }),
@@ -231,15 +231,13 @@ test('the rail and the session screen are derived from the same picture', () => 
     sess('seen'),
     sess('new', { unread: true }),
   ], [item('i', 'wait'), item('j', 'run')]);
-  state.counts = { needsAttention: 2, humanTasks: 1 };
-  const rail = railModel(state, false);
-  const group = (k) => rail.groups.find((g) => g.key === k).list.map((s) => s.id);
-  assert.equal(rail.needsYou, 3);
+  const all = workGroups(state);
+  const group = (k) => all.groups.find((g) => g.key === k).list.map((s) => s.id);
   assert.deepEqual(group('wait'), ['wait', 'steps', 'run'], 'whatever waits for the human, whatever its lifecycle');
   assert.deepEqual(group('queue'), ['q1', 'q2']);
   assert.deepEqual(group('done'), ['new', 'seen'], 'unread first');
-  assert.deepEqual(rail.seenFinished.map((s) => s.id), ['seen']);
-  assert.deepEqual(rail.finishedAll.map((s) => s.id), ['new', 'seen'], 'all of the done group, for 完了にする in one go');
+  assert.deepEqual(all.seenFinished.map((s) => s.id), ['seen']);
+  assert.deepEqual(all.finishedAll.map((s) => s.id), ['new', 'seen'], 'all of the done group, for 完了にする in one go');
 
   const bad = sessionModel(state, 'bad');
   assert.equal(bad.busy, false);
@@ -864,10 +862,10 @@ test('home: every thing that waits for the human lies on the arc once; work stil
     sess('put-away', { archived: true }),
   ], [item('q', 'asked', { projectName: 'orrery', taskTitle: 'asked' })]);
   const entries = arcEntries(state);
-  assert.deepEqual(entries.map((e) => e.key), ['ask:q', 'waiting:waits', 'steps:mine', 'fix:fails', 'candidate:can-finish', 'problem:stopped', 'finished:replied']);
+  assert.deepEqual(entries.map((e) => e.key), ['ask:q', 'waiting:waits', 'steps:mine', 'fix:fails', 'candidate:can-finish', 'problem:stopped', 'finished:replied', 'done']);
   assert.equal(entries[0].workspace, 'orrery');
   assert.equal(entries[0].sid, 'asked'); // a request carries its work's id, so the light can glide from its orbit
-  assert.equal(entries.at(-1).workspace, 'ledger・web');
+  assert.equal(entries.at(-2).workspace, 'ledger・web');
   assert.deepEqual(orbitEntries(state).map((e) => e.key), ['running:runs']);
 });
 
@@ -879,7 +877,7 @@ test('home: a finished report (research) is on the arc as a report, under the sa
     sess('seen', { task: { humanSteps: null, kind: 'report' } }),
   ]);
   const entries = arcEntries(state);
-  assert.deepEqual(entries.map((e) => [e.key, e.kind]).sort(), [['finished:built', 'finished'], ['finished:found', 'report'], ['finished:unknown', 'finished']]);
+  assert.deepEqual(entries.map((e) => [e.key, e.kind]).sort(), [['finished:built', 'finished'], ['finished:found', 'report'], ['finished:unknown', 'finished']].concat([['done', 'done']]).sort());
 });
 
 test('home: finished replies are the right end of the arc, oldest on the left and the newest on the far right', () => {
@@ -935,16 +933,51 @@ test('home: work still going circles, one point each, and work that waits for th
 });
 
 test('home: the arc is a parabola open upwards, symmetric, its lowest point in the middle, squeezed to fit its width', () => {
-  assert.deepEqual(arcSpots(0, { half: 300, depth: 30, gap: 76 }), []);
-  assert.deepEqual(arcSpots(1, { half: 300, depth: 30, gap: 76 }), [{ dx: 0, rise: 0 }]);
-  const three = arcSpots(3, { half: 300, depth: 30, gap: 76 });
-  assert.deepEqual(three.map((p) => p.dx), [-76, 0, 76]);
+  const arc = { half: 300, depth: 30 };
+  assert.deepEqual(arcPlaces([], arc), []);
+  assert.deepEqual(arcPlaces([80], arc), [{ dx: 0, rise: 0, w: 80 }]);
+  const three = arcPlaces([80, 80, 80], arc);
+  assert.deepEqual(three.map((p) => p.dx), [-80, 0, 80]);
   assert.equal(three[0].rise, three[2].rise);
   assert.ok(three[0].rise > 0 && three[1].rise === 0);
-  const many = arcSpots(21, { half: 300, depth: 30, gap: 76 });
-  assert.equal(many[0].dx, -300);
-  assert.equal(many.at(-1).dx, 300);
-  assert.equal(many[0].rise, 30); // the ends are `depth` above the middle
+  const many = arcPlaces(Array(21).fill(80), arc);
+  assert.ok(Math.abs(many[0].dx - many[0].w / 2 + 300) < 1e-6 || Math.abs(many[0].dx + 300 - many[0].w / 2) < 1e-6, 'the row fills the arc');
+  // Too little room: names give way before the bare points do.
+  const mixed = arcPlaces([160, 160, 160, 160, 46], { ...arc, least: 46 });
+  assert.equal(Math.round(mixed[4].w), 46);
+  assert.ok(Math.abs(mixed.reduce((a, p) => a + p.w, 0) - 600) < 1e-6);
+});
+
+test('home reaches every piece of work that is not put away, and Tab goes through each once', () => {
+  const lifecycles = ['queued', 'running', 'waiting_for_user', 'turn_finished', 'interrupted', 'error', 'unknown'];
+  const completions = ['working', 'unverified', 'validating', 'needs_fix', 'candidate', 'human_steps', 'accepted'];
+  const all = lifecycles.flatMap((l) => completions.flatMap((c) => [true, false].flatMap((unread) => [true, false].map((live) => sess(`${l}-${c}-${unread}-${live}`, { lifecycle: l, completion: c, unread, live, task: { humanSteps: c === 'human_steps' ? [{ title: '見る', done: false }] : null } })))));
+  const state = snapshot([...all, sess('away', { archived: true })]);
+  const reached = new Set([...orbitEntries(state), ...arcEntries(state)].flatMap((e) => (e.kind === 'done' ? e.list.map((s) => s.id) : e.kind === 'look' ? e.group.steps?.map((x) => x.session.id) ?? [] : [e.sid])));
+  assert.deepEqual(all.map((s) => s.id).filter((id) => !reached.has(id)), []);
+  assert.ok(!reached.has('away'));
+  const order = workOrder(state);
+  assert.equal(new Set(order).size, order.length);
+  assert.deepEqual(all.map((s) => s.id).filter((id) => !order.includes(id)), []);
+});
+
+test('home: finished work is gathered once a result was read or many are there; new work shows before it is confirmed', () => {
+  assert.equal(doneEntry(snapshot([sess('a', { unread: true })])), null, 'one unread reply is its own point already');
+  assert.deepEqual(doneEntry(snapshot([sess('a')])).list.map((s) => s.id), ['a']);
+  const unread = (n) => snapshot(Array.from({ length: n }, (_, i) => sess(`u${i}`, { unread: true })));
+  assert.equal(doneEntry(unread(3)), null);
+  assert.equal(doneEntry(unread(4)).list.length, 4, 'many: they can be dealt with in one go');
+  const sending = [{ id: 1, title: '直して', projectName: 'orrery', sessionId: null, error: null }, { id: 2, title: '送れない', projectName: 'orrery', sessionId: null, error: '断られました' }];
+  const state = snapshot([]);
+  assert.deepEqual(orbitEntries(state, sending).map((e) => [e.kind, e.title]), [['sending', '直して']]);
+  assert.deepEqual(arcEntries(state, sending).map((e) => [e.kind, e.title]), [['unsent', '送れない']]);
+});
+
+test('the corner of the other screens: one light per waiting piece of work, never the one on screen', () => {
+  const state = snapshot([sess('here', { lifecycle: 'waiting_for_user', completion: 'working' }), sess('asks', { lifecycle: 'waiting_for_user', completion: 'working' }), sess('read'), sess('runs', { lifecycle: 'running', completion: 'working' })],
+    [item('q', 'here', { taskTitle: 'here' }), item('r', 'asks'), item('t', 'asks')]);
+  assert.deepEqual(cornerEntries(state, { current: 'here' }).map((e) => e.sid), ['asks']);
+  assert.deepEqual(cornerEntries(state, { departures: [{ id: 'd', text: '新しい  依頼', state: 'asking' }], current: 'asks' }).map((e) => [e.kind, e.title]), [['departure', '新しい 依頼'], ['ask', 'here']]);
 });
 
 test('home: each new piece of work opens its own orbit up to five, then joins one at random; a point keeps its orbit', () => {
@@ -992,4 +1025,58 @@ test('a command after a cd is a command; a block of cd and commands makes each c
   assert.deepEqual(b.lines, [{ text: 'cd apps/web', command: null, cd: true }, { text: 'npm install', command: 'npm install', cd: false }, { text: '', command: null, cd: false }, { text: '  npm run dev', command: 'npm run dev', cd: false }]);
   // Not every line a command: an ordinary block.
   assert.equal(parseMarkdown('```\ncd apps/web\necho hi\n```')[0].lines, undefined);
+});
+
+test('an old model list is renewed when a picker opens: the old one stays on screen meanwhile, a new model appears', async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  server(200, { models: [{ id: 'opus', label: 'Opus 5.5' }] });
+  await refreshModels('claude');
+  const calls = server(200, { models: [{ id: 'opus', label: 'Opus 5.6' }] });
+  assert.equal(await renewModels('claude'), false);
+  assert.equal(calls.length, 0, 'still young');
+  now += 11 * 60_000;
+  const renewing = renewModels('claude');
+  assert.equal(modelsOf('claude').status, 'ready');
+  assert.equal(modelsOf('claude').models[0].label, 'Opus 5.5');
+  assert.equal(await renewModels('claude'), false, 'asked once, not twice');
+  assert.equal(await renewing, true);
+  assert.equal(modelsOf('claude').models[0].label, 'Opus 5.6');
+  now += 11 * 60_000;
+  assert.equal(await renewModels('claude'), false, 'nothing new');
+  now += 11 * 60_000;
+  server(502);
+  assert.equal(await renewModels('claude'), false);
+  assert.equal(modelsOf('claude').models[0].label, 'Opus 5.6', 'a failure keeps the list');
+});
+
+test('everything the page reads from the store is there', async () => {
+  // A field taken out of the store while a screen still read it once left every panel empty.
+  const { readdirSync, readFileSync } = await import('node:fs');
+  const dir = new URL('../public/js/', import.meta.url);
+  const missing = [];
+  for (const f of readdirSync(dir, { recursive: true }).filter((n) => n.endsWith('.js'))) {
+    for (const [, name] of readFileSync(new URL(f.replaceAll('\\', '/'), dir), 'utf8').matchAll(/(?<![\w.])store\.([a-zA-Z]\w*)/g)) if (!(name in store) && name !== 'js') missing.push(`${f}: store.${name}`);
+  }
+  assert.deepEqual(missing, []);
+});
+
+test('a picture that cannot be drawn is not told as a lost connection, and the stream goes on', async () => {
+  const { followState } = await import('../public/js/logic/api.js');
+  const [realFetch, realError] = [globalThis.fetch, console.error];
+  const told = [];
+  const seen = [];
+  const errors = [];
+  console.error = (e) => errors.push(e.message);
+  let asked = 0;
+  let signal = null;
+  // The second time, the page is refused: that ends the following.
+  globalThis.fetch = async (_path, o) => (signal ??= o.signal, asked++ ? new Response('', { status: 401 }) : new Response('data: {"n":1}\n\ndata: {"n":2}\n\ndata: {"n":3}\n\n'));
+  try {
+    await followState((s) => { seen.push(s.n); if (s.n === 2) throw new Error('cannot draw'); }, (status) => told.push(status));
+  } finally { [globalThis.fetch, console.error] = [realFetch, realError]; }
+  assert.deepEqual(seen, [1, 2, 3]);
+  assert.deepEqual(told, ['connected', 'undrawn', 'connected', 'lost', 'refused']);
+  assert.deepEqual(errors, ['cannot draw']);
+  assert.equal(signal.aborted, true, 'the connection that ended is let go');
 });

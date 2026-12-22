@@ -24,6 +24,11 @@ export class CodexPreferenceHelper {
     return this.readings.has(threadId);
   }
 
+  /** Something is being read right now. */
+  get busy(): boolean {
+    return this.pending.size > 0;
+  }
+
   cancelAll(): void {
     for (const finish of this.pending) finish(null);
   }

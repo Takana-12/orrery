@@ -1,6 +1,6 @@
 // Settings: one row per setting — a short name and at most one short line on the left, its control on the right.
 import { askShutdown } from '../app-control.js';
-import { addProjectFromFolder, checkAppUpdate, loadAppUpdate, loadStorage, prepareVoice, purgeStorage, renameProject, runAppUpdate, setKnowledgeSettings, setProjectApproval, setProjectCapture, setProjectDescription, setProjectPreamble, setProjectWorktree, setSettings, setVoiceSettings } from '../../logic/actions.js';
+import { addProjectFromFolder, checkAppUpdate, loadAppUpdate, loadStorage, prepareVoice, purgeStorage, renameProject, runAppUpdate, setKnowledgeSettings, setProjectApproval, setProjectCapture, setProjectAliases, setProjectDescription, setProjectPreamble, setProjectWorktree, setSettings, setVoiceSettings } from '../../logic/actions.js';
 import { fullStamp } from '../../logic/format.js';
 import { knowledgeUsage } from '../../logic/knowledge.js';
 import { TRAY } from '../../logic/platform.js';
@@ -14,14 +14,16 @@ import { icon } from '../icons.js';
 import { picker } from '../menu.js';
 import { editMessage } from '../message-dialog.js';
 import { go, route } from '../shell.js';
+import { remoteSettings } from '../remote-settings.js';
 import { SETTINGS_SECTIONS, sectionAnchor } from '../settings-sections.js';
+import { settingsToc } from '../settings-toc.js';
 import { setTheme, theme, THEMES } from '../theme.js';
 import { canSeeThrough, CLEAR_STEP, MAX_CLEAR, setWindowClear, windowClear } from '../window-opacity.js';
 import { APPROVAL_OPTS, PROVIDER, shortcuts } from '../vocabulary.js';
 
 /** A setting: name (and an optional one-line note) at the left, the control at the right. */
 const row = (name, note, ...control) => el('div', { class: 'set-row' }, el('div', { class: 'lab' }, el('b', {}, name), note), el('div', { class: 'ctl' }, ...control));
-/** A section of the screen; its heading comes from SETTINGS_SECTIONS, the same list the rail shows as a table of contents. */
+/** A section of the screen; its heading comes from SETTINGS_SECTIONS, the same list its table of contents shows. */
 const group = (id, ...rows) => {
   const sec = SETTINGS_SECTIONS.find((x) => x.id === id);
   return el('section', { class: 'set-group', id: sectionAnchor(id) }, el('h2', {}, icon(sec.icon, 's'), sec.title), ...rows);
@@ -70,6 +72,18 @@ function projectDescriptionBtn(p) {
     const next = await editMessage({ heading: '説明', title: p.name, value: now?.description ?? '', placeholder: 'このフォルダが何か。音声の依頼をどのワークスペースに振り分けるかの手がかりになります\n例: Unity製の2Dアクションゲーム。敵AIやステージの依頼はここ' });
     if (next !== null && next.trim() !== (now?.description ?? '')) setProjectDescription(p.id, next);
   } }, icon('info', 's'));
+}
+
+/** What else the workspace is called: misheard spellings above all. A request that begins with one starts there. */
+function projectAliasesBtn(p) {
+  const list = p.aliases ?? [];
+  return el('button', { type: 'button', class: 'quiet msg-btn' + (list.length ? ' on' : ''), title: list.length ? `別名: ${list.join('、').slice(0, 160)}` : '別名（未設定）', 'aria-label': `${p.name} の別名`, onclick: async () => {
+    const now = store.state.projects.find((x) => x.id === p.id);
+    const next = await editMessage({ heading: '別名', title: p.name, value: (now?.aliases ?? []).join('\n'), placeholder: 'この場所を指すほかの呼び方。1行に1つ\n依頼文の先頭にあると、ここで始まります。聞き間違いを直すと自動で増えます\n例: オーラリー' });
+    if (next === null) return;
+    const lines = next.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    if (lines.join('\n') !== (now?.aliases ?? []).join('\n')) setProjectAliases(p.id, lines);
+  } }, icon('mic', 's'));
 }
 
 /** A project's name with a pencil right after it; the pencil turns the name into a text box (Enter / leaving it keeps, Esc cancels). */
@@ -144,6 +158,8 @@ export function settingsView() {
   // Turned off from the confirmation itself (次からは表示しない), back on here.
   const askCmd = toggle('コマンド実行前に確認', (v) => set({ confirmCommands: v }), s().confirmCommands !== false);
   const autoResume = toggle('利用制限後に自動再開', (v) => set({ autoResumeOnLimit: v }), s().autoResumeOnLimit !== false);
+  // Off: replies are shown as the agent wrote them, never turned into steps or questions (no helper model reads them).
+  const organize = toggle('返答をタスクに整理する', (v) => set({ organizeReplies: v }), s().organizeReplies !== false);
 
   // ---- サイドチャット ----
   // What a new side chat (Ctrl+M) talks to: one agent, one model, one effort. Each chat can switch for itself.
@@ -153,7 +169,8 @@ export function settingsView() {
   // Holding Space speaks: which AI turns what was said into work, whether the plan waits for a go, and the recogniser's model.
   const VOICE_AI = { provider: 'claude', model: 'haiku', effort: 'low' };
   const voiceAi = aiPicker({ value: s().voice?.plannerAi ?? VOICE_AI, label: '音声の依頼を振り分けるAI', onChange: (c) => setVoiceSettings({ plannerAi: c }) });
-  const voiceConfirm = toggle('始める前に確認', (v) => setVoiceSettings({ confirm: v }), s().voice?.confirm !== false);
+  const voiceConfirm = toggle('返信を送る前に確認', (v) => setVoiceSettings({ confirm: v }), s().voice?.confirm !== false);
+  const voiceNamed = toggle('新しい作業も毎回確認', (v) => setVoiceSettings({ confirmNamed: v }), s().voice?.confirmNamed === true);
   const voiceModel = el('small', {});
   const voiceGet = el('button', { type: 'button', title: '音声認識モデルをダウンロード', 'aria-label': '音声認識モデルをダウンロード', onclick: () => prepareVoice() }, icon('restore', 's'));
   const mbOf = (m) => `${Math.round((m?.bytes ?? 0) / 1048576)} MB`;
@@ -170,7 +187,7 @@ export function settingsView() {
   };
   paintVoiceModel(store.state.voice?.model);
   // The human's own words: names a recogniser cannot know, written back with this spelling. Saved when the box is left.
-  const voiceWords = el('textarea', { rows: '3', class: 'voice-words', spellcheck: 'false', placeholder: '例:\nOrrery\ntakanaEditor\nUnity', 'aria-label': '音声入力の用語' });
+  const voiceWords = el('textarea', { rows: '3', class: 'voice-words', spellcheck: 'false', placeholder: '例:\nOrrery\nUnity\nturn scale→Tailscale', 'aria-label': '音声入力の用語' });
   voiceWords.value = s().voice?.words ?? '';
   voiceWords.addEventListener('change', () => setVoiceSettings({ words: voiceWords.value }));
 
@@ -254,7 +271,7 @@ export function settingsView() {
     loadUpd();
   } }, icon('search', 's'), '今すぐ確認');
   const remoteRow = row('GitHub の新しい版', remoteNote, checkBtn);
-  // Model lists are fetched once per launch; this asks every usable agent again so a newly released model appears.
+  // Pickers renew an old list by themselves; this asks every usable agent right now, so a model released just now appears.
   const modelsNote = el('small', {}, '新しいモデルが出たときに、再起動せずに一覧へ反映します');
   const modelsBtn = el('button', { type: 'button', title: '使えるAIに、選べるモデルの一覧を問い合わせ直します', onclick: async () => {
     const agents = usableAgents();
@@ -357,8 +374,9 @@ export function settingsView() {
   loadUpd();
   loadStore();
 
-  $('main').replaceChildren(el('div', { class: 'pad settings' },
-    el('h1', {}, icon('gear', 'l'), '設定', el('button', { class: 'quiet narrow-only', onclick: () => go('#/') }, icon('back', 's'), '戻る')),
+  const remote = remoteSettings({ row, toggle });
+  $('main').replaceChildren(el('div', { class: 'with-toc' }, settingsToc(), el('div', { class: 'pad settings' },
+    el('h1', {}, icon('gear', 'l'), '設定'),
     group('look',
       row('テーマ', null, themeSeg),
       canSeeThrough() && row('ウィンドウの透過度', el('small', {}, '0%で透けません。上げるほど、後ろの画面が透けて見えます'), clearRange, clearOut)),
@@ -369,14 +387,16 @@ export function settingsView() {
       row('同時に動かす数', queueNote, el('div', { class: 'stepper' }, minus, n, plus)),
       row('空きメモリの下限', memNote, mem, el('span', { class: 'unit' }, 'MB')),
       row('利用制限後に自動再開', el('small', {}, '制限で止まった作業に、復活予定時刻の1分後に再開を指示します。オフにすると予約も取り消します'), autoResume),
+      row('返答をタスクに整理する', el('small', {}, 'オフにすると、AIの返答を手順や質問に分けず、そのまま表示します'), organize),
       row('コマンド実行前に確認', null, askCmd)),
     group('side-chat',
       row('既定のAI', el('small', {}, 'Ctrl+M で開くチャットが最初に使うAI'), chatAi.node)),
     group('voice',
       row('振り分けるAI', el('small', {}, '話した内容から、作業・ワークスペース・モデルを決めるAI'), voiceAi.node),
-      row('始める前に確認', null, voiceConfirm),
+      row('返信を送る前に確認', null, voiceConfirm),
+      row('新しい作業も毎回確認', el('small', {}, 'オフのときは、場所の名前を言った依頼だけ数秒後に始まります。場所が分からない依頼はいつも聞きます'), voiceNamed),
       row('音声認識', voiceModel, voiceRecognizer.node, voiceGet),
-      row('用語', el('small', {}, '聞き取りにくい名前や英単語を1行に1つ。カタカナで聞こえてもこの綴りに直します'), voiceWords)),
+      row('用語', el('small', {}, '聞き取りにくい名前や英単語を1行に1つ。「聞こえた表記→正しい表記」とも書けます'), voiceWords)),
     group('preamble',
       pre,
       el('div', { class: 'stepper end' }, preState, preSave)),
@@ -387,8 +407,9 @@ export function settingsView() {
       row('記録したこだわり', kNote, kOpen),
       row('AIと整える', el('small', {}, '指示や要望を渡すと、実行はせずに意図を読み取ってこだわりに反映します'), tuneAi.node, kTune)),
     group('projects',
-      el('div', { class: 'set-head' }, el('span', {}), el('span', { title: 'このワークスペースが何か。音声の依頼をどのワークスペースに振り分けるかを、AIがこれを見て決めます' }, '説明'), el('span', { title: '新しい作業での承認の任せ方（新しい作業の画面でも切り替えられます）' }, '承認'), el('span', { title: '新しい作業を専用の git worktree で始める（新しい作業の画面でも切り替えられます）' }, 'worktree'), el('span', { title: 'このプロジェクトでの指示から、こだわりを抽出して記録する（全体の設定がオンのときだけ働きます）' }, 'こだわり'), el('span', { title: 'このプロジェクトの新しい作業の最初のメッセージの先頭に付ける文章（全体のデフォルトメッセージの後ろ）' }, 'メッセージ'), el('span', {}, '環境変数')),
+      el('div', { class: 'set-head' }, el('span', {}), el('span', { title: 'このワークスペースが何か。音声の依頼をどのワークスペースに振り分けるかを、AIがこれを見て決めます' }, '説明'), el('span', { title: 'この場所を指すほかの呼び方。依頼文の先頭にあると、ここで始まります' }, '別名'), el('span', { title: '新しい作業での承認の任せ方（新しい作業の画面でも切り替えられます）' }, '承認'), el('span', { title: '新しい作業を専用の git worktree で始める（新しい作業の画面でも切り替えられます）' }, 'worktree'), el('span', { title: 'このプロジェクトでの指示から、こだわりを抽出して記録する（全体の設定がオンのときだけ働きます）' }, 'こだわり'), el('span', { title: 'このプロジェクトの新しい作業の最初のメッセージの先頭に付ける文章（全体のデフォルトメッセージの後ろ）' }, 'メッセージ'), el('span', {}, '環境変数')),
       projects, noProjects, addProject),
+    group('remote', ...remote.rows),
     group('shortcuts',
       row('送信', newlineNote, sendSeg),
       keys),
@@ -398,7 +419,7 @@ export function settingsView() {
     group('update',
       row('バージョン', updInfo, stopBtn, restartBtn, updBtn),
       remoteRow,
-      updState, updErr, updLog)));
+      updState, updErr, updLog))));
 
   return {
     key: 'settings',
@@ -410,10 +431,13 @@ export function settingsView() {
       queueNote.textContent = st.queue.length ? `${st.queue.length}件が順番待ち` : '';
       askCmd.checked = st.settings.confirmCommands !== false;
       paintAgents();
+      remote.update();
       autoResume.checked = st.settings.autoResumeOnLimit !== false;
+      organize.checked = st.settings.organizeReplies !== false;
       if (st.settings.sideChat) chatAi.set(st.settings.sideChat);
       voiceAi.set(st.settings.voice?.plannerAi ?? VOICE_AI);
       voiceConfirm.checked = st.settings.voice?.confirm !== false;
+      voiceNamed.checked = st.settings.voice?.confirmNamed === true;
       voiceRecognizer.set(recognizerOf(st), recognizerOpts(st.voice?.models));
       paintVoiceModel(st.voice?.model);
       if (document.activeElement !== voiceWords) voiceWords.value = st.settings.voice?.words ?? '';
@@ -435,7 +459,7 @@ export function settingsView() {
       }
       memNote.textContent = `いまの空き ${st.queue.freeMemoryMB} MB・0で無効`;
       noProjects.hidden = st.projects.length > 0;
-      sync(projects, st.projects, (p) => p.id, (p) => `${p.pending ? 'p' : ''}|${p.name}|${p.envCount}|${p.useWorktree === true}|${p.approvalMode ?? 'auto'}|${p.captureKnowledge !== false}|${p.preamble ?? ''}|${p.description ?? ''}`, (p) => {
+      sync(projects, st.projects, (p) => p.id, (p) => `${p.pending ? 'p' : ''}|${p.name}|${p.envCount}|${p.useWorktree === true}|${p.approvalMode ?? 'auto'}|${p.captureKnowledge !== false}|${p.preamble ?? ''}|${p.description ?? ''}|${(p.aliases ?? []).join()}`, (p) => {
         // Being added: shown at once, but its controls wait for the server's project (they need its id).
         if (p.pending) return el('div', { class: 'set-row proj pending', 'aria-busy': 'true' },
           el('div', { class: 'lab' }, el('b', {}, p.name), el('small', { class: 'path', title: p.rootPath }, p.rootPath)),
@@ -445,7 +469,7 @@ export function settingsView() {
         const approval = picker({ ic: 'shield', label: `${p.name} の承認`, value: p.approvalMode ?? 'auto', options: APPROVAL_OPTS, iconOnly: true, onChange: (v) => setProjectApproval(p.id, v) });
         return el('div', { class: 'set-row proj' },
           el('div', { class: 'lab' }, projectName(p), el('small', { class: 'path', title: p.rootPath }, p.rootPath)),
-          el('div', { class: 'ctl' }, projectDescriptionBtn(p), approval.node, wt, kc, projectMessageBtn(p),
+          el('div', { class: 'ctl' }, projectDescriptionBtn(p), projectAliasesBtn(p), approval.node, wt, kc, projectMessageBtn(p),
             el('button', { type: 'button', class: 'quiet env-btn', title: '環境変数', onclick: () => go(`#/env/${p.id}`) }, icon('key', 's'), p.envCount ? String(p.envCount) : '—')));
       });
     },

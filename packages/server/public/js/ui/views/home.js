@@ -2,16 +2,22 @@
 // circling the sphere slowly in space (behind it, then in front of it); every thing that waits for the human to decide
 // or look at lies still on a wide, shallow arc just above the box. When going work comes to wait for the human, its
 // light leaves its orbit and glides down to its place on the arc (and back up when the human sends it on its way).
-// Each point has its workspace written faintly under it. A click on a point brings that thing up front in a panel, with
+// What is the human's move has its title written under it; the rest are lights only, named when pointed at. Finished
+// work already read is gathered in one point at the arc's right end. A click on a point brings that thing up front in a panel, with
 // the same answers and buttons it always had; closing the panel (its button, Esc, or a tap outside) shrinks it back into that point.
 // Space and n open home with the box ready to type into; i as it is.
-import { MAX_RINGS, arcEntries, arcSpots, assignRings, orbitEntries } from '../../logic/orbits.js';
+import { MAX_RINGS, arcEntries, arcPlaces, assignRings, orbitEntries } from '../../logic/orbits.js';
+import { dictationKey } from '../../logic/dictation.js';
 import { store } from '../../logic/store.js';
 import { $, el, sync } from '../dom.js';
 import { icon } from '../icons.js';
-import { voiceOrb } from '../voice-orb.js';
+import { holdSun, sun as orb } from '../sun.js';
 import { beginVoice, voiceLevel } from '../../logic/voice.js';
 import { homeVoiceMode } from '../voice-layer.js';
+import { homeTop } from '../home-top.js';
+import { go, ui } from '../shell.js';
+import { dismissSending } from '../../logic/actions.js';
+import { FAULT, KIND_WORD, YOURS } from '../vocabulary.js';
 import { entryNode, entrySig } from './inbox.js';
 import { newWorkForm } from './new-work.js';
 
@@ -21,11 +27,15 @@ const TURN_S = 120;
 const TURN_STEP_S = 40;
 /** The point's hit area (px): much larger than the point itself. */
 const HIT = 56;
-/** The room each point on the arc would like (px), and how long a light takes to glide to a new place. */
-const ARC_GAP = 76;
+/** The room a point on the arc would like (px): with its title under it, or bare; below TIGHT a title is not written. */
+const NAMED = 164;
+const BARE = 46;
+const TIGHT = 74;
+/** How long a light takes to glide to a new place, and how often the calm sky is redrawn (ms): slow motion needs no more. */
 const GLIDE_MS = 1400;
-/** Under the arc's lowest point: room for the point and its workspace's name (px). */
-const ARC_FOOT = 30;
+const IDLE_MS = 32;
+/** Under the arc's lowest point: room for the point and two lines of its title (px). */
+const ARC_FOOT = 62;
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
 /**
  * Each orbit is a circle in space around the sphere, seen from a little above: `open` is how far it opens towards the
@@ -39,11 +49,6 @@ const ORBITS = [
   { open: 0.26, tilt: 0.36 },
   { open: 0.34, tilt: -0.22 },
 ];
-/** Kinds that are the human's move (a lit, breathing point), kinds that are a fault (red); the rest are a ring to look at. */
-const YOURS = new Set(['ask', 'waiting', 'look', 'steps']);
-const FAULT = new Set(['fix', 'problem']);
-/** How a kind of thing is named for screen readers and in the point's tooltip. */
-const KIND_WORD = { running: '実行中', queued: '順番待ち', ask: '回答待ち', waiting: '操作待ち', look: '確認すること', steps: 'あなたの作業', fix: '検証に失敗', candidate: '完了にできる', problem: '止まっている', finished: '返答が完了', report: '調査の結果' };
 
 /** Esc closes the panel of the home screen that is on screen (one listener for every home screen ever drawn). */
 let escape = null;
@@ -67,19 +72,20 @@ export function homeView() {
   const fore = el('canvas', { class: 'orbit-sky', 'aria-hidden': 'true' });
   const gb = back.getContext('2d');
   const gf = fore.getContext('2d');
-  const orb = voiceOrb({ orbits: false });
   const dots = el('div', { class: 'orbit-dots', role: 'group', 'aria-label': '実行中の作業と、判断・確認を待っている作業' });
   // The sphere itself is the microphone for the hand on the mouse: tap it and the voice layer opens, as holding Space does.
   // Its hit area is a little larger than the sphere; the points on the orbits stay above it.
   const mic = el('button', { type: 'button', class: 'orbit-mic', title: '音声で頼む（Space 長押し）', 'aria-label': '音声で頼む', onclick: () => beginVoice('toggle') });
   mic.addEventListener('pointerenter', () => orb.hover(true));
   mic.addEventListener('pointerleave', () => orb.hover(false));
-  const stage = el('div', { class: 'orbit-stage' }, back, orb.node, fore, mic, dots);
+  const stage = el('div', { class: 'orbit-stage' }, back, fore, mic, dots);
+  holdSun(stage, fore);
   const front = el('div', { class: 'orbit-front' });
-  const screen = el('div', { class: 'session home' }, el('div', { class: 's-body' }, stage), front, foot);
+  const corner = homeTop();
+  const screen = el('div', { class: 'session home' }, el('div', { class: 's-body' }, stage), corner.node, front, foot);
   // The sphere sits in what the box leaves free: keep the foot's height at hand, however tall the box grows.
-  const room = new ResizeObserver(() => screen.style.setProperty('--foot-h', `${foot.offsetHeight}px`));
-  room.observe(foot);
+  const room = () => screen.style.setProperty('--foot-h', `${foot.offsetHeight}px`);
+  new ResizeObserver(room).observe(foot);
   $('main').replaceChildren(screen);
 
   // Every orbit has its place from the start; one is drawn only while a point is on it (assignRings opens a new one for
@@ -117,16 +123,17 @@ export function homeView() {
 
   // ---- geometry: the arc along the bottom, the sphere in the middle of what is left, the orbits out to its edges ----
   const layout = () => {
+    if (!stage.isConnected) return; // another screen is up, and the sphere is there
     W = stage.clientWidth;
     H = stage.clientHeight;
-    const half = Math.max(80, Math.min(W / 2 - 40, 420));
+    const half = Math.max(80, Math.min(W / 2 - 8, 540));
     const depth = Math.max(18, Math.min(44, half * 0.1));
     arc = { half, depth, base: H - ARC_FOOT };
     const top = H - ARC_FOOT - depth - 34; // what the arc leaves free above it
     cy = top / 2;
     stage.style.setProperty('--cy', `${cy.toFixed(0)}px`);
     const orbPx = Math.round(Math.max(150, Math.min(360, Math.min(W, top) * 0.6)));
-    orb.node.style.setProperty('--orb', `${orbPx}px`);
+    stage.style.setProperty('--orb', `${orbPx}px`);
     sr = (orbPx * 58) / 420; // voice-orb.js draws the sphere at 58 of 420
     stage.style.setProperty('--sr', `${sr}px`);
     const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -177,13 +184,15 @@ export function homeView() {
    */
   const placeArc = (glide) => {
     const list = [...points.values()].filter((p) => p.arc && !p.goneAt);
-    const spots = arcSpots(list.length, { half: arc.half, depth: arc.depth, gap: ARC_GAP });
-    const step = list.length > 1 ? spots[1].dx - spots[0].dx : ARC_GAP;
-    dots.style.setProperty('--arc-w', `${Math.max(44, Math.round(step - 8))}px`);
+    // Several requests of one piece of work stand side by side: the first carries the name for them.
+    list.forEach((p, i) => { p.says = named(p.entry) && !(p.entry.sid && list[i - 1]?.entry.sid === p.entry.sid); });
+    const spots = arcPlaces(list.map((p) => (p.says ? NAMED : BARE)), { ...arc, least: BARE });
     const now = performance.now();
     list.forEach((p, j) => {
       const was = p.spot;
       p.spot = spots[j];
+      p.node.style.setProperty('--name-w', `${Math.round(p.spot.w - 10)}px`);
+      p.node.classList.toggle('named', p.says && p.spot.w >= TIGHT);
       if (!glide || reduced.matches) { if (!glide && was) p.from = null; return; }
       if (was && !p.from && Math.hypot(was.dx - p.spot.dx, was.rise - p.spot.rise) > 0.5) p.from = { x: p.x, y: p.y, at: now };
     });
@@ -239,6 +248,8 @@ export function homeView() {
       // moves are lit and breathe, faults are red, and the rest are a ring to look at.
       const going = kind === 'running';
       const lit = going || YOURS.has(kind) || FAULT.has(kind);
+      // All finished work in one point: rings one behind another.
+      const stack = kind === 'done' ? 2 : 0;
       const c = FAULT.has(kind) ? col.red : going ? col.ink : lit ? col.acc : col.dim;
       const light = life * (0.4 + 0.6 * nearOf(p));
       if (!p.arc) {
@@ -277,6 +288,15 @@ export function homeView() {
         g.fillStyle = core;
         g.fill();
       } else {
+        for (let n = stack; n > 0; n--) {
+          g.beginPath();
+          g.arc(p.x + 4 * n * big, p.y, 5.5 * big, 0, TAU);
+          g.strokeStyle = rgba(c, light * (0.75 - 0.25 * n));
+          g.lineWidth = 1.4 * big;
+          g.stroke();
+        }
+        g.beginPath();
+        g.arc(p.x, p.y, 5.5 * big, 0, TAU);
         g.fillStyle = rgba(col.bg, light);
         g.fill();
         g.strokeStyle = rgba(p.entry.s?.unread ? col.ink : c, light);
@@ -323,6 +343,8 @@ export function homeView() {
     draw(now);
   };
   const loop = (now) => {
+    // Slow turning alone is drawn less often than the screen can: something gliding, coming, going or pointed at is not.
+    if (last && now - last < IDLE_MS && hover === null && ![...points.values()].some((p) => p.from || p.goneAt || now - p.born < 700)) return void (raf = requestAnimationFrame(loop));
     const dt = Math.min(0.1, last ? (now - last) / 1000 : 0);
     last = now;
     frame(dt);
@@ -349,15 +371,18 @@ export function homeView() {
   };
   const show = (key) => {
     const p = points.get(key);
-    if (!p || p.goneAt) return;
+    if (!p || p.goneAt || p.entry.kind === 'sending') return;
     if (open?.key === key) return;
+    // Its words are back in the box: that is where it is taken up again.
+    if (p.entry.kind === 'unsent') { dismissSending(p.entry.x); return go('#/new'); }
     close();
     const body = el('div', { class: 'op-body' });
     const node = el('section', { class: 'orbit-panel', role: 'dialog', 'aria-label': `${KIND_WORD[p.entry.kind]}: ${p.entry.title}`, tabindex: '-1' },
       el('div', { class: 'op-head' },
         el('button', { type: 'button', class: 'quiet ib', title: '閉じる (Esc)', 'aria-label': '閉じる', onclick: close }, icon('x', 's')),
         // A request does not say which workspace it is from by itself; the rows do.
-        p.entry.kind === 'ask' && p.entry.workspace && el('span', { class: 'ws' }, icon('folder', 's'), p.entry.workspace)),
+        p.entry.kind === 'ask' && p.entry.workspace && el('span', { class: 'ws' }, icon('folder', 's'), p.entry.workspace),
+        p.entry.sid && el('button', { type: 'button', class: 'quiet op-open', title: 'この作業の画面を開く', onclick: () => go(`#/s/${p.entry.sid}`) }, '開く', icon('next', 's'))),
       body);
     front.append(node);
     // Grow out of the point that was clicked.
@@ -373,12 +398,14 @@ export function homeView() {
     const p = open && points.get(open.key);
     if (!p || p.goneAt) return close(); // answered, finished, put away: nothing is left to show
     sync(open.body, [p.entry], (e) => e.key, entrySig, entryNode);
+    open.body.firstChild?._update?.(p.entry);
   };
   escape = (e) => {
     if (!screen.isConnected) return void (escape = null);
     if (e.key !== 'Escape' || !open || document.querySelector('.menu') || document.body.dataset.voice !== undefined) return;
     // In the new-work box, Esc only leaves the box (app.js); everywhere else it closes the panel.
     const a = document.activeElement;
+    if (dictationKey() && open.node.contains(a)) return; // speaking into its box: Esc ends that first (ui/dictate.js)
     if (a && a !== document.body && !open.node.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
     e.preventDefault();
     e.stopPropagation();
@@ -394,10 +421,12 @@ export function homeView() {
     close();
   }, true);
 
-  // ---- the points: an invisible, large hit area over each light, with its workspace's name ----
+  // ---- the points: an invisible, large hit area over each light, with its title ----
+  /** Its title is written under it without pointing at it: what waits for the human, and what went wrong. */
+  function named(e) { return YOURS.has(e.kind) || FAULT.has(e.kind); }
   const pointNode = (entry) => {
     const node = el('button', { type: 'button', class: 'o-dot', 'data-kind': entry.kind, 'aria-expanded': 'false', onclick: () => show(entry.key) },
-      el('span', { class: 'ws' }));
+      el('span', { class: 'name' }, el('b', {}), el('small', {})));
     node.addEventListener('pointerenter', () => { paused = true; hover = entry.key; });
     node.addEventListener('pointerleave', () => { paused = false; hover = null; });
     node.addEventListener('focus', () => { paused = true; });
@@ -408,8 +437,11 @@ export function homeView() {
     const e = p.entry;
     const words = `${KIND_WORD[e.kind]}: ${e.title}${e.workspace && e.kind !== 'look' ? `（${e.workspace}）` : ''}`;
     if (p.node.title !== words) { p.node.title = words; p.node.setAttribute('aria-label', words); }
-    const ws = p.node.lastChild;
-    if (ws.textContent !== e.workspace) ws.textContent = e.workspace;
+    const [title, where] = p.node.lastChild.children;
+    if (title.textContent !== e.title) title.textContent = e.title;
+    // A checklist's title is its workspace already.
+    const ws = e.kind === 'look' ? '' : e.workspace;
+    if (where.textContent !== ws) where.textContent = ws;
     p.node.dataset.kind = e.kind;
     p.node.classList.toggle('arc', p.arc);
   };
@@ -420,11 +452,14 @@ export function homeView() {
   const born = (entry, onArc, leaving) => {
     const p = { entry, node: pointNode(entry), arc: onArc, ring: onArc ? 0 : ringOf.get(entry.key), a: 0, spot: null, fresh: true, x: 0, y: 0, z: 0, s: 1, born: reduced.matches ? -1e9 : performance.now(), goneAt: 0, seed: Math.random() * TAU, from: null };
     const was = entry.sid && leaving.get(entry.sid);
+    // New work rises from the box it was written in.
+    if (entry.kind === 'sending' && !was && !reduced.matches) Object.assign(p, { born: -1e9, from: { x: W / 2, y: H, at: performance.now() } });
     if (was) {
+      if (!onArc && !was.arc) Object.assign(p, { ring: was.ring, a: was.a, fresh: false });
       leaving.delete(entry.sid);
       was.node.remove();
       if (points.get(was.entry.key) === was) points.delete(was.entry.key);
-      Object.assign(p, { born: -1e9, x: was.x, y: was.y, z: was.z, s: was.s, from: reduced.matches ? null : { x: was.x, y: was.y, at: performance.now() } });
+      Object.assign(p, { born: -1e9, x: was.x, y: was.y, z: was.z, s: was.s, from: reduced.matches ? null : !onArc && !was.arc ? was.from : { x: was.x, y: was.y, at: performance.now() } });
     }
     return p;
   };
@@ -433,8 +468,18 @@ export function homeView() {
     key: 'inbox',
     update(r) {
       work.update();
-      const going = orbitEntries(store.state);
-      const waiting = arcEntries(store.state);
+      corner.update();
+      // The first time, everything has its place before anything is shown: the sphere that comes gliding in needs to know
+      // where it goes.
+      if (!geo.length) { room(); layout(); }
+      const going = orbitEntries(store.state, store.sending);
+      const waiting = arcEntries(store.state, store.sending);
+      // Work that only changed how it goes (sent → waits its turn → runs) keeps its orbit.
+      for (const e of going) {
+        if (ringOf.has(e.key) || !e.sid) continue;
+        const same = [...points.values()].find((p) => p.entry.sid === e.sid && !p.arc && !p.goneAt);
+        if (same) ringOf.set(e.key, same.ring);
+      }
       ringOf = assignRings(ringOf, going.map((e) => e.key));
       const now = new Set([...going, ...waiting].map((e) => e.key));
       /** session id → its point that goes away this moment */
@@ -481,9 +526,10 @@ export function homeView() {
       if (voice) orb.hover(false); // the pointer is no longer on it as far as it is concerned: the screen is not operable
       orb.set(voice ?? 'home', voiceLevel);
       if (open) fillPanel();
+      if (ui.openPoint) { const key = ui.openPoint; ui.openPoint = null; requestAnimationFrame(() => show(key)); }
       wake();
       if (r?.write) {
-        // "#/new" (Space, n, the rail's +, a work that could not be sent) is this screen with the box focused. Put the address
+        // "#/new" (Space, n, a work that could not be sent) is this screen with the box focused. Put the address
         // back to "#/" so that pressing n again is a change of address again.
         history.replaceState(null, '', '#/');
         work.focus();

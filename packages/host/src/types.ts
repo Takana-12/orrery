@@ -52,6 +52,13 @@ export interface Host {
   executableName(base: string): string;
   /** Full path of a program on PATH (and the usual install folders), or null. */
   findExecutable(base: string): string | null;
+  /**
+   * Copies of an agent's command-line program that its official desktop app keeps on this machine (the app updates
+   * them itself, so they are often the newest ones). Empty when the app is not installed. Not every path must run.
+   */
+  agentAppPrograms(agent: 'claude' | 'codex'): Promise<string[]>;
+  /** Full path of the Tailscale command, or null when Tailscale is not installed. */
+  tailscaleBin(): string | null;
   /** Memory a new process could get without pushing others out, in bytes. */
   freeMemoryBytes(): number;
   /** Where the data lives unless CONTROL_ROOM_HOME says otherwise. */

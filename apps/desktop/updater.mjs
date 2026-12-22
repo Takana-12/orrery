@@ -16,7 +16,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { checkRemote, installDeps, pullRemote } from './remote-version.mjs';
-import { sourceState } from './source-state.mjs';
+import { sourceStateLater } from './source-state.mjs';
 import { platform } from './platform/index.mjs';
 
 const FIRST_CHECK_MS = 15_000; // a little after start, so the check does not compete with opening the window
@@ -78,8 +78,8 @@ export function createUpdater({ here, quit, onChange, startDir = process.cwd() }
     return remote.behind > 0 ? { behind: remote.behind, subject: remote.latest?.subject ?? '', commit: remote.latest?.commit ?? '', canPull: canPull() } : null;
   }
 
-  function status() {
-    const source = canBuild ? sourceState(repo) : null;
+  async function status() {
+    const source = canBuild ? await sourceStateLater(repo) : null;
     const upToDate = !packaged ? true : build?.fingerprint && source?.fingerprint ? build.fingerprint === source.fingerprint : null;
     return { mode: packaged ? 'packaged' : 'dev', repo, canBuild, version: app.getVersion(), build, source, upToDate, remote, phase, startedAt, error, log: log.slice(-40) };
   }
@@ -90,7 +90,7 @@ export function createUpdater({ here, quit, onChange, startDir = process.cwd() }
   /** Restart; a packaged app whose source has changed since it was built is rebuilt first (the same as "更新"). */
   async function restart() {
     if (phase === 'building' || phase === 'pulling' || phase === 'installing') throw new Error('更新の準備中です。終わるまでお待ちください。');
-    if (packaged && canBuild && phase !== 'restarting' && status().upToDate === false) return update();
+    if (packaged && canBuild && phase !== 'restarting' && (await status()).upToDate === false) return update();
     set('restarting');
     handOff({
       script: join(here, platform.swapScript),

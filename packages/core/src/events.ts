@@ -21,7 +21,7 @@ export type CoreEvent =
   | { type: 'core.started'; generation: number }
   | { type: 'project.added'; projectId: string; name: string; rootPath: string }
   | { type: 'project.renamed'; projectId: string; name: string }
-  | { type: 'project.options_changed'; projectId: string; useWorktree?: boolean; preamble?: string; approvalMode?: ApprovalMode; captureKnowledge?: boolean; description?: string }
+  | { type: 'project.options_changed'; projectId: string; useWorktree?: boolean; preamble?: string; approvalMode?: ApprovalMode; captureKnowledge?: boolean; description?: string; aliases?: string[] }
   | { type: 'task.created'; taskId: string; projectId: string; title: string; acceptanceCriteria: string | null; checkCommand?: string | null; autoFix?: boolean }
   | { type: 'task.renamed'; taskId: string; title: string }
   | { type: 'task.validation_started'; taskId: string }

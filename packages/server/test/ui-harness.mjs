@@ -180,8 +180,11 @@ function stub() {
   window.fetch = async (url, init) => {
     const path = String(url);
     if (path.startsWith('/__')) return realFetch(url, init);
-    if (path === '/api/stream') return new Response(new ReadableStream({ start(c) { push = () => c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(state)}\n\n`)); push(); } }));
+    if (path === '/api/stream') return new Response(new ReadableStream({ start(c) { push = () => c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ ...state, archiveRev: 'a1', sessions: state.sessions.filter((s) => !s.archived) })}\n\n`)); push(); } }));
     let m;
+    // Put-away work is not in the stream: its list, and one piece of work in full, are asked for.
+    if (path === '/api/archive') return json({ rev: 'a1', sessions: state.sessions.filter((s) => s.archived).map(({ id, provider, projectId, projectName, taskTitle, lifecycle, updatedAt }) => ({ id, archived: true, provider, projectId, projectName, taskTitle, lifecycle, updatedAt })) });
+    if ((m = path.match(/^\/api\/sessions\/([\w-]+)$/)) && init?.method !== 'POST') { const s = state.sessions.find((x) => x.id === m[1]); return s ? json(s) : json({ error: 'ありません' }, 404); }
     if ((m = path.match(/^\/api\/models\/(\w+)/))) return json({ models: MODELS[m[1]] ?? [] });
     // Side chats, by hand: a message is answered a second later with what was said, word for word.
     if ((m = path.match(/^\/api\/chats\/([\w-]+)\/transcript\?after=(\d+)/))) return json({ entries: (chatWords.get(m[1]) ?? []).filter((e) => e.seq > Number(m[2])) });

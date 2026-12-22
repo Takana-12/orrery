@@ -46,26 +46,22 @@ export function pendingBySession(state) {
   return by;
 }
 
-/** The strip board at the side: every piece of work that is not put away, grouped by what it is waiting for. */
-export function railModel(state, showAllFinished) {
-  const c = state.counts;
+/** Every piece of work that is not put away, grouped by what it is waiting for, most pressing first. */
+export function workGroups(state) {
   const live = state.sessions.filter((s) => !s.archived);
   const pendingBy = pendingBySession(state);
   const finishedAll = live.filter((s) => s.lifecycle === 'turn_finished' && !pendingBy.has(s.id) && s.completion !== 'human_steps').sort((a, b) => Number(b.unread) - Number(a.unread) || b.updatedAt - a.updatedAt);
   return {
-    needsYou: c.needsAttention + c.humanTasks,
-    live,
-    pendingBy,
     groups: [
       { key: 'wait', list: live.filter((s) => s.lifecycle === 'waiting_for_user' || pendingBy.has(s.id) || s.completion === 'human_steps') },
       { key: 'run', list: live.filter((s) => s.lifecycle === 'running') },
       { key: 'queue', list: live.filter((s) => s.lifecycle === 'queued').sort((a, b) => (a.queuePosition ?? 99) - (b.queuePosition ?? 99)) },
       { key: 'bad', list: live.filter((s) => ['error', 'interrupted', 'unknown'].includes(s.lifecycle)) },
-      { key: 'done', list: showAllFinished ? finishedAll : finishedAll.slice(0, 8), total: finishedAll.length },
+      { key: 'done', list: finishedAll },
     ],
     /** Finished work whose result the human has already looked at: can be put away in one go. */
     seenFinished: finishedAll.filter((x) => !x.unread && x.completion === 'unverified'),
-    /** Every piece of work in the 返答が完了 group (shown or folded away): can be called done in one go. */
+    /** Every piece of work in the last group: can be called done in one go. */
     finishedAll,
   };
 }
@@ -158,7 +154,10 @@ export function sessionModel(state, id) {
   };
 }
 
-/** The session after (or before) `currentId` in the order the rail shows them. */
+/** The order Tab goes through the work in: every piece of work once, most pressing first (session ids). */
+export const workOrder = (state) => [...new Set(workGroups(state).groups.flatMap((g) => g.list.map((s) => s.id)))];
+
+/** The session after (or before) `currentId` in that order. */
 export function neighbour(order, currentId, backwards) {
   const at = order.indexOf(currentId);
   return order[(at + (backwards ? -1 : 1) + order.length) % order.length];
@@ -288,7 +287,7 @@ export const busyCount = (state) => {
 };
 
 /**
- * A newer version of Orrery waiting on GitHub (state.newVersion), in words for the rail and the update dialog.
+ * A newer version of Orrery waiting on GitHub (state.newVersion), in words for the menu and the update dialog.
  * null when there is none.
  */
 export const newVersionText = (nv) => {

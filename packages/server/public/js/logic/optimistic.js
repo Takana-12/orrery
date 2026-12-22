@@ -24,7 +24,8 @@ export function recount(state) {
     humanTasks: done('human_steps'),
     needsFix: done('needs_fix'),
     unread: working.filter((s) => s.unread).length,
-    archived: state.sessions.length - working.length,
+    // A push leaves the put-away work out (logic/archive.js), so its number is the server's own.
+    archived: state.archiveRev === undefined ? state.sessions.length - working.length : state.counts.archived,
   };
 }
 
@@ -69,6 +70,9 @@ export const actEffect = (sessionId, action, body = {}) => (state) => {
       break;
     case 'seen':
       s.unread = false;
+      break;
+    case 'guard/end':
+      s.guarded = null;
       break;
     case 'check':
       if (s.task) s.task.validating = true;
@@ -147,9 +151,22 @@ export const stepRunEffect = (sessionId, index, command, runId, dir = null) => (
   step.run = { id: runId, phase: 'running', at: Date.now(), ok: null, exitCode: null, outputTail: null, note: null, dir };
 };
 
+/** スマホから操作. Turning it on is only shown as begun: whether the entrance opened is for the server to say. */
+export const remoteEffect = ({ removed, allowed, ...patch }) => (state) => {
+  if (!state.remote) return;
+  const next = { ...state.remote };
+  for (const [k, v] of Object.entries(patch)) if (v !== undefined) next[k] = v;
+  if (patch.on !== undefined) next.error = null;
+  if (removed) next.devices = next.devices.filter((d) => d.id !== removed);
+  if (allowed && next.pairing?.asked) next.pairing = { ...next.pairing, asked: { ...next.pairing.asked, allowed: true } };
+  state.remote = next;
+};
+
 export const settingsEffect = (patch) => (state) => {
   const next = { ...state.settings };
   if (patch.confirmCommands !== undefined) next.confirmCommands = patch.confirmCommands !== false;
+  if (patch.autoResumeOnLimit !== undefined) next.autoResumeOnLimit = patch.autoResumeOnLimit !== false;
+  if (patch.organizeReplies !== undefined) next.organizeReplies = patch.organizeReplies !== false;
   if (patch.preamble !== undefined) next.preamble = String(patch.preamble ?? '').slice(0, 20000);
   if (patch.maxConcurrent !== undefined) next.maxConcurrent = Math.min(20, Math.max(1, Math.floor(Number(patch.maxConcurrent)) || 1));
   if (patch.minFreeMemoryMB !== undefined) next.minFreeMemoryMB = Math.min(65536, Math.max(0, Math.floor(Number(patch.minFreeMemoryMB)) || 0));
@@ -167,6 +184,7 @@ export const settingsEffect = (patch) => (state) => {
       plannerAi: ai ? { provider: ai.provider === 'codex' ? 'codex' : 'claude', model: String(ai.model ?? ''), effort: String(ai.effort ?? '') } : now.plannerAi,
       confirm: patch.voice.confirm === undefined ? now.confirm : patch.voice.confirm !== false,
     };
+    if (patch.voice.confirmNamed !== undefined) next.voice.confirmNamed = patch.voice.confirmNamed === true;
     if (patch.voice.recognizer !== undefined) next.voice.recognizer = String(patch.voice.recognizer ?? '');
     // Same folding as the server: one word per line, blank lines dropped.
     if (patch.voice.words !== undefined) next.voice.words = String(patch.voice.words ?? '').split(/\r?\n/).map((w) => w.trim()).filter(Boolean).join('\n');
@@ -191,6 +209,7 @@ export const projectEffect = (projectId, options) => (state) => {
   if (p && options.preamble !== undefined) p.preamble = String(options.preamble ?? '').slice(0, 20000);
   // Same trimming and limit as the server (PROJECT_DESCRIPTION_MAX), so what shows at the click is what is kept.
   if (p && options.description !== undefined) p.description = String(options.description ?? '').trim().slice(0, 2000);
+  if (p && Array.isArray(options.aliases)) p.aliases = [...new Set(options.aliases.map((a) => String(a).replace(/\s+/g, ' ').trim()).filter((a) => a.length > 1))].slice(0, 40);
   if (p && options.captureKnowledge !== undefined) p.captureKnowledge = options.captureKnowledge !== false;
   if (p && ['ask', 'edits', 'auto'].includes(options.approvalMode)) p.approvalMode = options.approvalMode;
 };

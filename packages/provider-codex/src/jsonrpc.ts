@@ -12,6 +12,9 @@ export interface RpcMessage {
   error?: { code: number; message: string };
 }
 
+/** The other side took the question and said nothing for longer than the asker was willing to wait. */
+export class NoAnswer extends Error {}
+
 export class JsonRpcStdio {
   readonly child: ChildProcessWithoutNullStreams;
   readonly exited: Promise<{ code: number | null }>;
@@ -72,9 +75,14 @@ export class JsonRpcStdio {
     this.child.stdin.write(JSON.stringify(msg) + '\n');
   }
 
-  request<T = any>(method: string, params?: unknown): Promise<T> {
+  /** ms: how long to wait for the answer (default: for as long as the process lives). Then it rejects with NoAnswer. */
+  request<T = any>(method: string, params?: unknown, opts: { ms?: number } = {}): Promise<T> {
     const id = this.nextId++;
-    return new Promise<T>((resolve, reject) => {
+    return new Promise<T>((ok, no) => {
+      let timer: NodeJS.Timeout | undefined;
+      const resolve = (v: T): void => { clearTimeout(timer); ok(v); };
+      const reject = (e: Error): void => { clearTimeout(timer); no(e); };
+      if (opts.ms) timer = setTimeout(() => { this.pending.delete(id); no(new NoAnswer(`Codexから返事がありません（${method}、${Math.round(opts.ms! / 1000)}秒）`)); }, opts.ms);
       this.pending.set(id, { resolve, reject });
       try {
         this.send({ method, id, params });

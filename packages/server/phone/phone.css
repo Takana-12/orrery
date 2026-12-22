@@ -1,0 +1,130 @@
+/* Orrery on the phone: the same quiet instrument as on the PC, sized for a thumb.
+   Brass = your move. Red = a fault, or something that cannot be taken back. Everything else is ink.
+   What is pressed on every screen (back, stop, done, send) is in the bar at the bottom; everything else is at least 48px tall. */
+:root {
+  color-scheme: light dark;
+  --bg: #12141d; --raise: #1b1e2b; --ink: #e4e6ee; --ink-2: #9a9fb2; --line: #292d3c;
+  --acc: #d9b45f; --on-acc: #1b1608; --red: #f07a7a; --on-red: #2a0d0d; --green: #6fca97;
+  --ui: -apple-system, "Hiragino Sans", "BIZ UDPGothic", system-ui, sans-serif;
+  --mono: ui-monospace, Menlo, Consolas, monospace;
+  --side: max(16px, env(safe-area-inset-left), env(safe-area-inset-right));
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f1efea; --raise: #fbfaf7; --ink: #102a43; --ink-2: #55677a; --line: #dcd8cf;
+    --acc: #1f78c8; --on-acc: #fff; --red: #c8363d; --on-red: #fff; --green: #13804c;
+  }
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+[hidden] { display: none !important; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; min-height: 100dvh; display: flex; flex-direction: column; background: var(--bg); color: var(--ink); font: 16px/1.6 var(--ui); padding-top: env(safe-area-inset-top); }
+main { flex: 1; width: 100%; max-width: 640px; margin: 0 auto; padding: 12px var(--side) 32px; }
+button, input, textarea, select { font: inherit; color: inherit; }
+button { min-height: 48px; padding: 8px 16px; border: 1px solid var(--line); border-radius: 10px; background: transparent; touch-action: manipulation; }
+button:active { background: var(--raise); }
+button:disabled { opacity: .45; }
+button.go { background: var(--acc); border-color: var(--acc); color: var(--on-acc); font-weight: 700; }
+button.no { color: var(--red); }
+button.sure { background: var(--red); border-color: var(--red); color: var(--on-red); font-weight: 700; }
+button.text { border: 0; padding: 8px 0; color: var(--ink-2); }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+/* 16px at least: iOS zooms the page into anything smaller. */
+textarea, input[type=text], input[type=password], input[type=tel], select { width: 100%; min-height: 48px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--raise); font-size: 16px; }
+textarea { display: block; resize: none; field-sizing: content; max-height: 40dvh; line-height: 1.5; }
+::placeholder { color: var(--ink-2); }
+
+.line { position: sticky; top: env(safe-area-inset-top); z-index: 2; padding: 8px var(--side); background: var(--raise); color: var(--acc); font-size: 14px; text-align: center; }
+.line.bad { color: var(--red); }
+.calm { color: var(--ink-2); }
+.small { font-size: 13px; color: var(--ink-2); }
+h1 { margin: 4px 0 2px; font-size: 24px; line-height: 1.35; overflow-wrap: anywhere; }
+h1 span { display: inline-block; margin-right: .6em; }
+h2 { margin: 28px 0 4px; font-size: 14px; font-weight: 600; color: var(--ink-2); }
+h2.yours { color: var(--acc); }
+.err { color: var(--red); font-size: 14px; }
+
+/* a request: what is asked, the exact thing, and two buttons of the same size */
+.ask { margin: 10px 0 0; padding: 14px; border-radius: 14px; background: var(--raise); border-left: 4px solid var(--acc); overflow-wrap: anywhere; }
+.ask.risk { border-left-color: var(--red); }
+.ask .what { margin: 2px 0 8px; font-size: 18px; font-weight: 700; line-height: 1.4; }
+.ask .what.risk { color: var(--red); }
+.ask pre { max-height: 34dvh; }
+.two { display: grid; grid-template-columns: 1fr 1.4fr; gap: 10px; margin-top: 12px; }
+.two.one { grid-template-columns: 1fr; }
+.ask .lead { max-height: 26dvh; overflow: auto; margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--line); font-size: 15px; }
+label.pick { display: flex; gap: 12px; align-items: flex-start; min-height: 48px; padding: 11px 0; border-bottom: 1px solid var(--line); }
+label.pick input { width: 20px; height: 20px; margin: 3px 0 0; flex: none; accent-color: var(--acc); }
+label.pick small { display: block; color: var(--ink-2); }
+.q { margin: 0 0 14px; }
+.q > b { display: block; }
+
+/* a piece of work in a list: the whole row is the button */
+.row { display: block; width: 100%; min-height: 60px; padding: 11px 0; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; text-align: left; }
+.row b { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-weight: 600; line-height: 1.45; }
+.row.new b::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 8px; border-radius: 50%; background: var(--acc); vertical-align: 1px; }
+.row .doing { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 13px/1.5 var(--mono); color: var(--ink-2); }
+
+/* drawn to the right: done. The row lies over the word; past the point where letting go counts, the word lights up. */
+.swipe { position: relative; overflow: hidden; }
+.swipe .row { position: relative; background: var(--bg); touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; transition: transform .16s ease-out; }
+.swipe .row:active { background: var(--bg); }
+.swipe.moving .row { transition: none; }
+.swipe .under { position: absolute; inset: 0 0 1px; display: flex; align-items: center; padding: 0 16px; background: var(--raise); color: var(--ink-2); font-weight: 700; visibility: hidden; }
+.swipe.moving .under, .swipe .row[style*=translate] { visibility: visible; }
+.swipe.ready .under { background: var(--green); color: var(--bg); }
+.swipe.locked .under { font-size: 14px; }
+@media (prefers-reduced-motion: reduce) { .swipe .row { transition: none; } }
+
+pre { margin: 0 0 8px; padding: 10px; overflow: auto; border-radius: 8px; background: var(--bg); font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff { white-space: pre; overflow: auto; max-height: 60dvh; }
+.diff span { display: block; min-width: max-content; }
+.diff .add { color: var(--green); } .diff .del { color: var(--red); } .diff .hunk { color: var(--ink-2); }
+details { border-bottom: 1px solid var(--line); }
+summary { min-height: 48px; padding: 12px 0; overflow-wrap: anywhere; }
+summary .add { color: var(--green); } summary .del { color: var(--red); }
+
+.box { margin: 12px 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; }
+.box p { margin: 0 0 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.acts { display: flex; gap: 10px; flex-wrap: wrap; }
+.acts button { flex: 1; }
+
+/* --kb: how much the keyboard covers (phone.js); iOS lays the page out as if it were not there. */
+.bar { position: sticky; bottom: var(--kb, 0px); z-index: 2; border-top: 1px solid var(--line); background: var(--bg); padding: 10px var(--side) calc(10px + env(safe-area-inset-bottom)); }
+.bar > * { max-width: 608px; margin: 0 auto; }
+.bar button { width: 100%; }
+.bar > button:not(.go) { background: var(--raise); font-weight: 600; }
+.bar .say { display: flex; gap: 10px; align-items: flex-end; }
+.bar .say textarea { flex: 1; }
+.bar .say button { width: auto; flex: none; }
+.bar .small { padding-bottom: 6px; }
+/* back on one side, what is done to the work on the other: not hit for one another */
+.bar .nav { display: flex; justify-content: space-between; gap: 10px; }
+.bar .say + .nav { margin-top: 10px; }
+.bar .nav button { width: auto; min-width: 132px; }
+.bar .nav button:not(.go) { background: var(--raise); }
+.bar .nav .go { flex: 1; }
+.typing .bar .say + .nav { display: none; } /* the keyboard is up: the little room there is goes to the text */
+.told { display: flex; align-items: center; gap: 12px; padding-bottom: 10px; font-size: 14px; }
+.told span { flex: 1; min-width: 0; }
+.told b { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.bar .told button { width: auto; flex: none; color: var(--acc); font-weight: 700; }
+.code { font: 600 30px/1.2 var(--mono) !important; letter-spacing: .12em; text-align: center; }
+
+.md { overflow-wrap: anywhere; line-height: 1.7; }
+.md > :first-child { margin-top: 0; }
+.md p { margin: 0 0 10px; }
+.md h3, .md h4, .md h5, .md h6 { margin: 18px 0 6px; font-size: 1em; line-height: 1.45; }
+.md .h1 { font-size: 1.2em; } .md .h2 { font-size: 1.1em; }
+.md ul, .md ol { margin: 0 0 10px; padding-left: 1.4em; }
+.md li > p { margin: 0; }
+.md pre { background: var(--raise); }
+.md code { padding: 1px 4px; border-radius: 4px; background: var(--raise); font: .88em var(--mono); }
+.md blockquote { margin: 0 0 10px; padding-left: 12px; border-left: 3px solid var(--line); color: var(--ink-2); }
+.md hr { border: 0; border-top: 1px solid var(--line); }
+.md a { color: var(--acc); }
+.md .wide { overflow-x: auto; margin: 0 0 10px; }
+.md table { border-collapse: collapse; font-size: 14px; }
+.md th, .md td { padding: 5px 9px; border: 1px solid var(--line); text-align: left; vertical-align: top; min-width: 5em; }
+main textarea { min-height: 130px; margin-top: 10px; }
+label.pick + select { margin-top: 12px; }

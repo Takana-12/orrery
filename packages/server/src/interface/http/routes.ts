@@ -18,7 +18,7 @@ export interface AppUpdater {
 }
 
 /** The state every screen is drawn from, plus whether the app itself has a newer version on GitHub. */
-export const stateOf = (app: App, appUpdate?: AppUpdater) => ({ ...app.snapshot(), newVersion: appUpdate?.newVersion?.() ?? null });
+export const stateOf = (app: App, appUpdate?: AppUpdater, opts?: { history?: boolean }) => ({ ...app.snapshot(opts), newVersion: appUpdate?.newVersion?.() ?? null });
 
 export interface RouteContext {
   app: App;
@@ -53,6 +53,8 @@ export interface Route {
 
 /** Largest file that can be attached to a message. */
 const MAX_ATTACHMENT_BYTES = 30 * 1024 * 1024;
+/** Agents get new models while Orrery runs: a list older than this is asked for again. */
+const MODELS_MAX_AGE_MS = 10 * 60_000;
 const OK = { ok: true };
 const ID = '([\\w-]+)';
 const get = (path: string, handle: Route['handle']): Route => ({ method: 'GET', path: new RegExp(`^${path}$`), handle });
@@ -67,12 +69,15 @@ const commandAt = (body: Record<string, unknown>) => ({
 export const ROUTES: Route[] = [
   // ---- reading ----
   get('/api/state', ({ app, appUpdate }) => stateOf(app, appUpdate)),
+  // Work that was put away is not in the state stream: the list of it, and one piece of work (put away or not) in full.
+  get('/api/archive', ({ app }) => app.archive()),
+  get(`/api/sessions/${ID}`, ({ app, params }) => app.session(params[0]!) ?? new Reply(404, { error: 'not found' })),
   get(`/api/sessions/${ID}/transcript`, ({ app, params, query }) => {
     const before = query.get('before');
     const after = query.get('after');
     return { entries: app.store.readTranscript(params[0]!, 200, { before: before ? Number(before) : undefined, after: after ? Number(after) : undefined }) };
   }),
-  get('/api/models/(claude|codex)', async ({ app, params }) => ({ models: await app.listModels(provider(params[0])) })),
+  get('/api/models/(claude|codex)', async ({ app, params }) => ({ models: await app.listModels(provider(params[0]), { maxAgeMs: MODELS_MAX_AGE_MS }) })),
   get('/api/app-update', ({ appUpdate }) => (appUpdate ? appUpdate.status() : { mode: 'console' })),
   get('/api/storage', ({ app }) => app.storage()),
   get('/api/usage', ({ app }) => app.usageSummary()),
@@ -88,12 +93,24 @@ export const ROUTES: Route[] = [
   post('/api/projects', ({ app, body }) => ({ projectId: app.addProject(String(body.path ?? ''), body.name) })),
   post(`/api/projects/${ID}/rename`, ({ app, params, body }) => ({ name: app.renameProject(params[0]!, String(body.name ?? '')) })),
   post(`/api/projects/${ID}/options`, ({ app, params, body }) => {
-    app.setProjectOptions(params[0]!, { useWorktree: body.useWorktree, preamble: body.preamble, approvalMode: body.approvalMode, captureKnowledge: body.captureKnowledge, description: body.description });
+    app.setProjectOptions(params[0]!, { useWorktree: body.useWorktree, preamble: body.preamble, approvalMode: body.approvalMode, captureKnowledge: body.captureKnowledge, description: body.description, aliases: body.aliases });
     return OK;
   }),
   post('/api/pick-folder', async ({ app }) => ({ path: await app.pickFolder() })),
   post('/api/open-path', ({ app, body }) => app.openPath(String(body.path ?? ''), typeof body.sessionId === 'string' ? body.sessionId : null)),
   post('/api/settings', ({ app, body }) => ({ settings: app.setSettings(body) })),
+  // ---- スマホから操作: turned on, off and shared out only here, never from the phone ----
+  get('/api/remote/log', ({ app }) => ({ entries: app.remote.recent() })),
+  post('/api/remote', async ({ app, body }) => (await app.remote.setOn(body.on === true), OK)),
+  post('/api/remote/keep-awake', ({ app, body }) => (app.remote.setKeepAwake(body.on === true), OK)),
+  post('/api/remote/strict', ({ app, body }) => (app.remote.setStrict(body.on === true), OK)),
+  post('/api/remote/pairing/(start|cancel|allow|deny)', ({ app, params }) => {
+    if (params[0] === 'start') app.remote.startPairing();
+    else if (params[0] === 'cancel') app.remote.cancelPairing();
+    else app.remote.decidePairing(params[0] === 'allow');
+    return OK;
+  }),
+  post(`/api/remote/devices/${ID}/remove`, ({ app, params }) => (app.remote.removeDevice(params[0]!), OK)),
   // ---- the human's standing preferences (こだわり) ----
   post('/api/knowledge/domains', ({ app, body }) => ({ domainId: app.setKnowledgeDomain(body ?? {}) })),
   post(`/api/knowledge/domains/${ID}/remove`, ({ app, params }) => (app.removeKnowledgeDomain(params[0]!), OK)),
@@ -143,6 +160,12 @@ export const ROUTES: Route[] = [
 
   // ---- sessions ----
   post('/api/sessions', async ({ app, body }) => ({ sessionId: await app.startSession(body) })),
+  // ---- where a request goes, when no workspace was chosen for it ----
+  post('/api/route', ({ app, body }) => app.routeRequest(body ?? {})),
+  post('/api/route/suggest', ({ app, body }) => app.suggestPlaces(body ?? {})),
+  post('/api/route/learn', ({ app, body }) => app.learnPlace(body ?? {})),
+  post(`/api/projects/${ID}/forget-alias`, ({ app, params, body }) => (app.forgetAlias(params[0]!, body?.alias), OK)),
+  post(`/api/sessions/${ID}/move`, ({ app, params, body }) => app.moveSession(params[0]!, String(body?.projectId ?? ''))),
   post(`/api/sessions/${ID}/message`, ({ app, params, body }) => app.sendMessage(params[0]!, String(body.text ?? ''), { effort: body.effort })),
   post(`/api/sessions/${ID}/interrupt`, async ({ app, params }) => (await app.interrupt(params[0]!), OK)),
   post(`/api/sessions/${ID}/stop`, async ({ app, params }) => (await app.stop(params[0]!), OK)),
@@ -155,6 +178,7 @@ export const ROUTES: Route[] = [
   post(`/api/sessions/${ID}/command-dir`, ({ app, params, body }) => app.commandDir(params[0]!, String(body.command ?? ''), commandAt(body))),
   post(`/api/sessions/${ID}/step`, ({ app, params, body }) => app.setStepDone(params[0]!, Number(body.index), body.done !== false)),
   post(`/api/sessions/${ID}/unsend`, ({ app, params }) => (app.cancelDeferred(params[0]!), OK)),
+  post(`/api/sessions/${ID}/guard/end`, ({ app, params }) => (app.endGuard(params[0]!), OK)),
   post(`/api/sessions/${ID}/rename`, ({ app, params, body }) => (app.rename(params[0]!, String(body.title ?? '')), OK)),
   post(`/api/sessions/${ID}/kind`, ({ app, params, body }) => (app.setTaskKind(params[0]!, body.kind), OK)),
   // ---- voice input: a recording becomes text, the text becomes work to start (started through /api/sessions) ----

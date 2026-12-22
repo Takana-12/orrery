@@ -9,6 +9,8 @@ export const ui = {
   view: null,
   /** Set when a session is opened with Tab, so typing can continue without the mouse. */
   focusComposer: false,
+  /** Set to a point's key when home is opened for it: its panel opens at once. */
+  openPoint: null,
 };
 
 export const route = () => parseRoute(location.hash);

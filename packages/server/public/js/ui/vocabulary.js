@@ -60,6 +60,10 @@ export const nowLine = (s) =>
   s.busyWith && BUSY_WORD[s.busyWith] ? BUSY_WORD[s.busyWith]
     : waitsForBackground(s) ? `終了待ち: ${(s.background ?? []).join('、') || 'バックグラウンドの作業'}`
       : s.lifecycle === 'running' && s.activity ? s.activity.text : null;
+/** The points of the home screen (logic/orbits.js): how a kind is named; which are the human's move, which are a fault. */
+export const KIND_WORD = { sending: '送信中', running: '実行中', queued: '順番待ち', unsent: '送れませんでした', ask: '回答待ち', waiting: '操作待ち', look: '確認すること', steps: 'あなたの作業', fix: '検証に失敗', candidate: '完了にできる', problem: '止まっている', finished: '返答が完了', report: '調査の結果', done: '返答が完了した作業' };
+export const YOURS = new Set(['ask', 'waiting', 'look', 'steps']);
+export const FAULT = new Set(['fix', 'problem', 'unsent']);
 export const DECISION = {
   accept: { word: '許可する', icon: 'check', cls: 'primary' },
   acceptForSession: { word: 'この作業の間は常に許可', icon: 'shield', cls: '' },
@@ -110,6 +114,12 @@ export const APPROVAL_OPTS = [
   { value: 'edits', label: APPROVAL.edits, short: '編集は自動', icon: 'file' },
   { value: 'auto', label: APPROVAL.auto, short: '審査に任せる', icon: 'shield' },
 ];
+
+/** Work steered from the phone: what is asked about on top of its approval setting. */
+export const GUARD = {
+  risky: { word: '削除・送信は毎回確認', note: '削除・push・デプロイ・送信は、承認の任せ方にかかわらず毎回あなたに確認します' },
+  strict: { word: '厳格モード', note: '読み取りと作業フォルダ内のファイル編集のほかは、毎回あなたに確認します' },
+};
 
 /** The word and icon for each kind of request. */
 const KIND = {

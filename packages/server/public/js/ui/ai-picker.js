@@ -1,13 +1,15 @@
 // The AI chip: one control for who answers. Its menu lists the agents the human uses (設定 → 使うAI); pointing at one opens its
 // models right beside it, and pointing at a model offers its effort beside that. The effort at the foot of the
 // agents' column remains available too. Used by new work, the side chats and the settings.
-import { defaultChoice, ensureModels, findModel, modelsOf, stillValid, usableAgents, withModel } from '../logic/ai.js';
+import { defaultChoice, ensureModels, findModel, modelsOf, renewModels, stillValid, usableAgents, withModel } from '../logic/ai.js';
 import { el, put } from './dom.js';
 import { effortGauge, effortWord } from './effort-gauge.js';
 import { icon } from './icons.js';
 import { menuItem, openMenu } from './menu.js';
 import { PROVIDER } from './vocabulary.js';
 
+/** The widest a panel beside the menu gets (.ai-flyout in app.css). */
+const FLYOUT_W = 300;
 const same = (a, b) => a.provider === b.provider && a.model === b.model && a.effort === b.effort;
 
 /**
@@ -152,7 +154,11 @@ export function aiPicker({ value, onChange, recall = (p) => defaultChoice(p), la
     sub.lastChild.addEventListener('mouseenter', closeEffort);
     sub.lastChild.addEventListener('focus', closeEffort);
     menu.append(sub);
-    beside(sub, menu, row);
+    // The effort opens on the far side of the models: both go where there is room for the two of them, so that it never
+    // comes to lie over the agents.
+    const mb = menu.getBoundingClientRect();
+    const both = sub.offsetWidth + FLYOUT_W + 8;
+    beside(sub, menu, row, mb.right + both > innerWidth - 8 && mb.left - both >= 8);
     if (focus) (sub.querySelector('.menu-item[aria-checked=true]') ?? sub.querySelector('.menu-item'))?.focus();
   };
 
@@ -193,8 +199,9 @@ export function aiPicker({ value, onChange, recall = (p) => defaultChoice(p), la
   node.addEventListener('click', () => {
     // Every listed agent's models are asked for now, so whichever is pointed at next is (usually) already there.
     for (const p of usableAgents()) {
-      if (modelsOf(p)?.status === 'ready') continue;
-      ensureModels(p).then(() => {
+      const asked = modelsOf(p)?.status === 'ready' ? renewModels(p) : ensureModels(p);
+      asked.then((news) => {
+        if (news === false) return; // the list on screen still stands
         paint();
         if (menu?.isConnected && subFor === p) {
           const focused = menu.querySelector('.ai-sub:not(.leaving)')?.contains(document.activeElement);

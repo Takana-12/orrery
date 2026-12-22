@@ -22,7 +22,7 @@ export class Accounts {
   private readonly limitCache = new Map<ProviderId, { at: number; limits: UsageLimit[] }>();
   private readonly limitFetch = new Map<ProviderId, Promise<UsageLimit[]>>();
   private readonly limitAttempt = new Map<ProviderId, number>();
-  private readonly models = new Map<ProviderId, Promise<ModelChoice[]>>();
+  private readonly models = new Map<ProviderId, { at: number; list: Promise<ModelChoice[]> }>();
   private readonly rt: Runtime;
   private readonly openExternal: ((url: string) => void) | undefined;
   private readonly onLimits: (provider: ProviderId, limits: UsageLimit[]) => void;
@@ -143,17 +143,24 @@ export class Accounts {
     return out;
   }
 
-  /** fresh: forget what was known and ask the provider again (a model added since startup shows up). */
-  listModels(provider: ProviderId, opts?: { fresh?: boolean }): Promise<ModelChoice[]> {
+  /**
+   * fresh: forget what was known and ask the provider again (a model added since startup shows up).
+   * maxAgeMs: do so when what is known is older than this; should asking fail, what was known still stands.
+   */
+  listModels(provider: ProviderId, opts?: { fresh?: boolean; maxAgeMs?: number }): Promise<ModelChoice[]> {
     mustProvider(provider);
-    if (opts?.fresh) this.models.delete(provider);
-    let p = this.models.get(provider);
-    if (!p) {
-      p = this.rt.adapters[provider].listModels(opts?.fresh ? { fresh: true } : undefined);
-      this.models.set(provider, p);
-      p.catch(() => this.models.delete(provider));
+    const known = this.models.get(provider);
+    const old = !!known && opts?.maxAgeMs !== undefined && Date.now() - known.at >= opts.maxAgeMs;
+    const again = !!opts?.fresh || old;
+    let list = known?.list;
+    if (!list || again) {
+      const asked = this.rt.adapters[provider].listModels(again ? { fresh: true } : undefined);
+      list = old && !opts?.fresh ? asked.catch(() => known.list) : asked;
+      const entry = { at: Date.now(), list };
+      this.models.set(provider, entry);
+      list.catch(() => { if (this.models.get(provider) === entry) this.models.delete(provider); });
     }
-    return p.catch((e) => {
+    return list.catch((e) => {
       throw new HttpError(502, `モデル一覧を取得できませんでした: ${message(e)}`);
     });
   }

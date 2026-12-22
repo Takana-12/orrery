@@ -151,10 +151,9 @@ async function verify() {
       key('keyDown', 'Space');
       await until(async () => (await voice('phase')) === 'listening' && (await voice('live')), 'the microphone');
       assert.equal(await run('document.body.dataset.voice'), 'home');
-      assert.equal(await run('document.querySelector(".main").inert'), true, 'the screen under the layer takes no input');
-      assert.equal(await run('document.querySelector(".rail").inert'), false, 'the rail beside it stays in use');
+      assert.equal(await run('document.querySelector(".app").inert'), true, 'the screen under the layer takes no input');
       await sleep(2200);
-      assert.equal(await opacity('.main'), '1', 'the home screen stays: its sphere is the one that listens');
+      assert.equal(await opacity('.app'), '1', 'the home screen stays: its sphere is the one that listens');
       assert.equal(await opacity('.home .s-foot'), '0', 'the new-work box has receded');
       assert.equal(await run('getComputedStyle(document.querySelector(".voice > .voice-orb")).display'), 'none', 'no second sphere');
       assert.ok((await orbWidth()) > calm * 1.1, 'the sphere has come forward');
@@ -216,9 +215,9 @@ async function verify() {
     key('keyUp', 'Space');
     await until(async () => (await voice('phase')) === 'review', 'the reply');
     await sleep(700);
-    const faint = Number(await opacity('.main'));
+    const faint = Number(await opacity('.app'));
     assert.ok(faint > 0 && faint < 0.5, `the work's screen shows faintly behind the layer: ${faint}`);
-    assert.match(await run('getComputedStyle(document.querySelector(".main")).filter'), /blur/, 'and blurred');
+    assert.match(await run('getComputedStyle(document.querySelector(".app")).filter'), /blur/, 'and blurred');
     assert.equal(planned.length, plannedBefore, 'no planner for a reply on its own screen');
     assert.deepEqual(tidied.map((x) => [x.transcript, x.context.split('\n')[0]]), [[SAID, 'READMEの更新']], 'only its English is put back, knowing which work it answers');
     assert.equal(await run('document.querySelector(".voice-task .vt-prompt").value'), SAID.replace('orrery', 'Orrery'));
@@ -226,19 +225,7 @@ async function verify() {
     assert.deepEqual(await run(label('.chip[aria-label^="ワークスペース"]')), [null], 'a reply has no workspace or AI to choose');
     assert.equal(await run('document.querySelector(".voice-bar .primary").title'), '送る (Enter)');
     await shot('reply-1-review');
-    // The rail stays in use beside the layer: a real click there goes where it always goes, the layer stays as it was,
-    // and the keyboard comes back to the layer (Enter still sends).
-    assert.equal(await run('document.querySelector(".main").inert'), true, 'the screen under the layer takes no input');
-    await click('.rail .foot-menu'); // the rail's foot is one menu now
-    await until(() => run('!!document.querySelector(".foot-menu-list:popover-open")'), 'the rail menu to open');
-    await click('.foot-menu-list .menu-item[title^="スケジュール"]');
-    await until(async () => (await run('location.hash')) === '#/schedules', 'a click on the rail to go through');
-    assert.equal(await voice('phase'), 'review', 'the layer stays open with its plan');
-    assert.equal(await run('document.body.dataset.voice'), 'on');
-    await until(() => run('document.activeElement?.id === "voice"'), 'the keyboard back with the layer');
-    await click(`.rail .strip[title$="READMEの更新"]`);
-    await until(async () => (await run('location.hash')) === `#/s/${work.id}`, 'back to the work from the rail');
-    await until(() => run('document.activeElement?.id === "voice"'), 'the keyboard back with the layer');
+    assert.equal(await run('document.querySelector(".app").inert'), true, 'the screen under the layer takes no input');
     key('keyDown', 'Enter');
     key('keyUp', 'Enter');
     await until(() => replies.length === 1, 'the reply to be sent');
@@ -366,6 +353,37 @@ async function verify() {
     assert.equal(await run('location.hash'), '#/', 'Esc did nothing else');
     await sleep(1200);
     await run(`(() => { const b = document.querySelector('form.new textarea'); b.value = ''; b.dispatchEvent(new Event('input', { bubbles: true })); b.blur(); })()`);
+
+    // The panel a light on home opens has the same box: its microphone writes into it, and Esc stops that, not the panel.
+    // Space held in it, empty, speaks a reply to that work.
+    const halted = control.core.createSession({ projectId: p1, provider: 'claude', title: 'ログの整理' });
+    control.core.sessionUpdate(halted.id, { lifecycle: 'error', error: '止まりました' });
+    await until(() => run('!!document.querySelector(".o-dot[data-kind=problem]")'), 'its light');
+    await run('document.querySelector(".o-dot[data-kind=problem]").click()');
+    const box = '.orbit-panel:not(.leaving) .composer';
+    await until(() => run(`document.activeElement?.matches('${box} textarea') === true`), 'the panel, ready to be written in');
+    await sleep(500);
+    await click(`${box} .dictate`);
+    await until(() => run(`document.querySelector('${box} textarea').value === ${JSON.stringify(LIVE)}`), 'the words in the panel while they are said');
+    await shot('dictate-panel');
+    key('keyDown', 'Escape');
+    key('keyUp', 'Escape');
+    await until(() => run(`document.querySelector('${box} .dictate').getAttribute('aria-pressed') === 'false'`), 'Esc to stop dictating (panel)');
+    await until(() => run(`document.querySelector('${box} textarea').value === ${JSON.stringify(SAID)}`), 'the better words in the panel');
+    await run(`(() => { const b = document.querySelector('${box} textarea'); b.value = ''; b.dispatchEvent(new Event('input', { bubbles: true })); b.focus(); })()`);
+    key('keyDown', 'Space');
+    await until(async () => (await voice('phase')) === 'listening', 'the voice layer (panel)');
+    assert.equal(await voice('replyTo'), halted.id, 'spoken in the panel, it answers that work');
+    key('keyDown', 'Escape');
+    key('keyUp', 'Escape');
+    key('keyUp', 'Space');
+    await until(async () => (await voice('phase')) === 'off', 'Esc to close (panel)');
+    await until(() => run('!document.body.hasAttribute("data-voice")'), 'the layer gone');
+    await sleep(300);
+    key('keyDown', 'Escape');
+    key('keyUp', 'Escape');
+    await until(() => run('!document.querySelector(".orbit-panel:not(.leaving)")'), 'Esc closes the panel');
+    await sleep(700);
     drafting = false;
 
     // The sphere on home is a microphone too: what lies at its centre (and a little past its edge) is its button.

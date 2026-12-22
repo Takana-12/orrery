@@ -5,21 +5,21 @@
 // itself exactly as in the CLI: nothing is re-injected here.
 import { spawn, execFile } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
 import { query, startup } from '@anthropic-ai/claude-agent-sdk';
 import type { EffortLevel, Query, SDKUserMessage, PermissionMode, PermissionResult, WarmQuery } from '@anthropic-ai/claude-agent-sdk';
 import { randomUUID } from 'node:crypto';
-import { formFromElicitation } from '#core';
-import { executableName, npmTag, ownedSpawn } from '#host';
+import { callNeedsHuman, formFromElicitation } from '#core';
+import { ownedSpawn } from '#host';
 import { tmpdir } from 'node:os';
 import { readTitle, TITLE_PROMPT } from './title.ts';
+import { insideFolders } from './inside.ts';
 import { PreferenceReader } from '../../provider-shared/src/preferences.ts';
+import { PlaceGuesser } from '../../provider-shared/src/place-plan.ts';
 import { VoicePlanner } from '../../provider-shared/src/voice-plan.ts';
 import { ScheduleSummarizer } from '../../provider-shared/src/schedule-summary.ts';
 import { QUESTIONS_RULES, QUESTIONS_SHAPE, readReplyQuestions } from '../../provider-shared/src/reply-questions.ts';
 import type { ReplyQuestion } from '../../provider-shared/src/reply-questions.ts';
-import type { ApprovalMode, AuthStatus, FileChange, MessageOptions, ModelChoice, UsageLimit, ProviderAdapter, ProviderCapabilities, ProviderSink, StartSessionRequest } from '#core';
+import type { ApprovalMode, AuthStatus, FileChange, GuardLevel, MessageOptions, ModelChoice, UsageLimit, ProviderAdapter, ProviderCapabilities, ProviderSink, StartSessionRequest } from '#core';
 
 /** One thing for the human to see: what must be true, and where. */
 interface CheckItem {
@@ -45,6 +45,7 @@ const CHEAPEST = { thinking: { type: 'disabled' } } as const;
 /** A helper started ahead of its question (voice input) is let go after this long without one. */
 const SPARE_IDLE_MS = 6 * 60_000;
 import { cleanChildEnv } from './clean-env.ts';
+import { currentClaude, findClaude } from './find-claude.ts';
 
 /** A non-empty trimmed string, or null. */
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
@@ -83,6 +84,20 @@ export function permissionModeFor(mode: ApprovalMode | undefined): PermissionMod
   return mode === 'auto' ? 'auto' : mode === 'edits' ? 'acceptEdits' : 'default';
 }
 
+/** The hook that sends a guarded work's calls to the human. Failing to judge a call is a reason to ask, not to let it go. */
+export function guardHook(guarded: () => GuardLevel | null, roots: string[]) {
+  return async (input: { hook_event_name: string; tool_name?: string; tool_input?: unknown; cwd?: string }) => {
+    const level = guarded();
+    if (input.hook_event_name !== 'PreToolUse' || !level) return {};
+    let ask = true;
+    try {
+      ask = callNeedsHuman(level, String(input.tool_name), (input.tool_input ?? {}) as Record<string, unknown>, (path) => insideFolders(path, roots, input.cwd));
+    } catch {}
+    if (!ask) return {};
+    return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'ask' as const, permissionDecisionReason: level === 'strict' ? '厳格モード（スマホから指示した作業）のため、1件ずつ確認します' : 'スマホから指示した作業では、削除・push・デプロイ・送信を1件ずつ確認します' } };
+  };
+}
+
 const CHAT_TOOLS = ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch'];
 const CHAT_SYSTEM = [
   'あなたは、作業の合間の雑談や、ちょっとした質問に答える相手です。小さなチャット欄で話しています。',
@@ -95,16 +110,6 @@ const CHAT_SYSTEM = [
 const SETTLE_MS = 8000;
 
 export { cleanChildEnv };
-
-/** The official Claude Code binary that ships with the Agent SDK (the same one the SDK starts for sessions). */
-function claudeBinary(): string {
-  try {
-    const require = createRequire(import.meta.url);
-    return join(dirname(require.resolve(`@anthropic-ai/claude-agent-sdk-${npmTag}/package.json`)), executableName('claude'));
-  } catch {
-    return 'claude';
-  }
-}
 
 const LIMIT_LABEL: Record<string, string> = {
   five_hour: '5時間枠',
@@ -171,6 +176,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   private helperOptions(): Record<string, unknown> {
     return {
       cwd: tmpdir(),
+      pathToClaudeCodeExecutable: currentClaude(),
       env: cleanChildEnv(process.env, { keepApiKey: this.opts.auth === 'api_key' }),
       settingSources: [],
       persistSession: false,
@@ -259,7 +265,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   /** Ask the official binary. This never touches the credential file. */
   authStatus(): Promise<AuthStatus> {
     return new Promise((done) => {
-      execFile(claudeBinary(), ['auth', 'status'], { env: cleanChildEnv(process.env, { keepApiKey: this.opts.auth === 'api_key' }) as NodeJS.ProcessEnv, encoding: 'utf8', timeout: 20_000, windowsHide: true }, (_err, stdout) => {
+      execFile(currentClaude(), ['auth', 'status'], { env: cleanChildEnv(process.env, { keepApiKey: this.opts.auth === 'api_key' }) as NodeJS.ProcessEnv, encoding: 'utf8', timeout: 20_000, windowsHide: true }, (_err, stdout) => {
         try {
           const j = JSON.parse(stdout);
           done({ loggedIn: !!j.loggedIn, plan: j.subscriptionType ?? null, method: j.authMethod ?? null });
@@ -273,7 +279,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   /** Claude Code's own sign-in: it opens the browser and receives the result itself. */
   async startLogin(): Promise<{ url?: string }> {
     this.loginChild?.kill();
-    const child = spawn(claudeBinary(), ['auth', 'login', '--claudeai'], { env: cleanChildEnv(process.env) as NodeJS.ProcessEnv, stdio: 'ignore', windowsHide: true });
+    const child = spawn(currentClaude(), ['auth', 'login', '--claudeai'], { env: cleanChildEnv(process.env) as NodeJS.ProcessEnv, stdio: 'ignore', windowsHide: true });
     this.loginChild = child;
     const timer = setTimeout(() => child.kill(), 10 * 60_000);
     child.once('exit', () => {
@@ -287,16 +293,22 @@ export class ClaudeAdapter implements ProviderAdapter {
   listModels(opts?: { fresh?: boolean }): Promise<ModelChoice[]> {
     if (opts?.fresh) this.modelsCache = null;
     this.modelsCache ??= (async () => {
+      await findClaude(opts); // a Claude Code installed or updated since is the one that knows the new models
+      if (this.closing) throw new Error('Orreryを終了しています');
       let release!: () => void;
       const hold = new Promise<void>((r) => (release = r));
       async function* idle(): AsyncGenerator<SDKUserMessage> {
         await hold; // never sends a prompt: we only need the initialize handshake
       }
       const q = query({ prompt: idle(), options: this.helperOptions() as any });
+      let timer: NodeJS.Timeout | undefined;
       try {
-        const models = await q.supportedModels();
+        // Never for ever: a screen waits for this.
+        const late = new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error('Claude Codeから返事がありません（30秒）')), 30_000); });
+        const models = await Promise.race([q.supportedModels(), late]);
         return models.map((m) => ({ id: m.value, label: m.displayName, description: (m as any).description, efforts: m.supportsEffort === false ? [] : (m.supportedEffortLevels ?? []), defaultEffort: null }));
       } finally {
+        clearTimeout(timer);
         release();
         try {
           q.close();
@@ -550,6 +562,14 @@ export class ClaudeAdapter implements ProviderAdapter {
     (choice, systemPrompt) => this.warmHelper(choice.model, systemPrompt, choice.effort),
   );
 
+  private readonly placeGuesser = new PlaceGuesser((choice, prompt, systemPrompt, timeoutMs) =>
+    this.askHelper(choice.model, prompt, systemPrompt, timeoutMs, undefined, choice.effort));
+
+  /** Which workspace a request may be about, when its words do not say (same prompt on either provider). */
+  guessPlace(...args: Parameters<PlaceGuesser['guess']>) {
+    return this.placeGuesser.guess(...args);
+  }
+
   private readonly summarizer = new ScheduleSummarizer((choice, prompt, systemPrompt, timeoutMs) =>
     this.askHelper(choice.model, prompt, systemPrompt, timeoutMs, undefined, choice.effort));
 
@@ -690,6 +710,8 @@ export class ClaudeAdapter implements ProviderAdapter {
   async startSession(req: StartSessionRequest & { claude?: ClaudeStartExtras }): Promise<void> {
     const { sessionId, cwd } = req;
     const sink = this.sink;
+    const program = await findClaude();
+    if (this.closing) throw new Error('Orreryを終了しています'); // nothing may be started that nobody will end
 
     // Streaming input: follow-up messages are pushed into the same live process.
     const queue: string[] = [];
@@ -784,7 +806,8 @@ export class ClaudeAdapter implements ProviderAdapter {
                   : JSON.stringify(toolInput, null, 2),
             cwd,
             reason: o.decisionReason ?? null,
-            decisions: sessionRules.length && !isPlan ? ['accept', 'acceptForSession', 'decline'] : ['accept', 'decline'],
+            // In work steered from the phone a rule for the session may not be followed (the hook below asks every time): not offered.
+            decisions: sessionRules.length && !isPlan && !req.guarded?.() ? ['accept', 'acceptForSession', 'decline'] : ['accept', 'decline'],
             changes,
           },
           reply: (answer) => {
@@ -809,6 +832,7 @@ export class ClaudeAdapter implements ProviderAdapter {
       prompt: input(),
       options: {
         cwd,
+        pathToClaudeCodeExecutable: program,
         ...chatOptions,
         ...(req.model ? { model: req.model } : {}),
         ...(req.resumeProviderSessionId ? { resume: req.resumeProviderSessionId } : {}),
@@ -820,6 +844,9 @@ export class ClaudeAdapter implements ProviderAdapter {
         ...(req.readDirs?.length || req.extraDirs?.length ? { additionalDirectories: [...(req.extraDirs ?? []), ...(req.readDirs ?? [])] } : {}),
         ...(req.claude?.mcpServers ? { mcpServers: req.claude.mcpServers as any, mcpServersDelivery: 'initialize' as const } : {}),
         canUseTool: req.chat ? chatCanUseTool : canUseTool,
+        // Work steered from the phone. A hook is asked before the mode, the allow rules and the auto reviewer, and its "ask" always ends at
+        // canUseTool above, so none of them can wave a call through. It is asked for subagents' calls, too.
+        ...(req.guarded ? { hooks: { PreToolUse: [{ hooks: [guardHook(req.guarded, [cwd, ...(req.extraDirs ?? [])])] }] } } : {}),
         // An MCP server asks the human for input. Only the standard form mode is presented; anything else is declined.
         onElicitation: (request, eo) =>
           new Promise((resolve) => {

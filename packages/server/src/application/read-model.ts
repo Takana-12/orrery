@@ -1,14 +1,17 @@
 // Read model: the one document the UI is sent. Assembled from the core's state plus what each service knows
 // (queue places, processes, folders, sign-ins). Nothing here changes anything.
 import { KNOWLEDGE_HEADING, KNOWLEDGE_LIMITS, MAX_FIX_ROUNDS, completionOf, domainsInOrder, enabledProviders } from '#core';
-import type { AttentionItem, ProviderCapabilities, ProviderId } from '#core';
+import type { AttentionItem, ProviderCapabilities, ProviderId, AgentSession } from '#core';
 import type { Accounts } from './accounts.ts';
+import type { Guard } from './guard.ts';
 import type { Journal } from './journal.ts';
 import type { KnowledgeTune } from './knowledge-tune.ts';
 import type { Processes } from './processes.ts';
 import type { PullRequests } from './pull-requests.ts';
+import type { RemoteAccess } from './remote-access.ts';
 import type { Runtime } from './runtime.ts';
 import type { Scheduler } from './scheduler.ts';
+import type { Placements } from './placements.ts';
 import type { Schedules } from './schedules.ts';
 import type { Secrets } from './secrets.ts';
 import type { Sessions } from './sessions.ts';
@@ -29,42 +32,87 @@ export interface ReadModelDeps {
   secrets: Secrets;
   pullRequests: PullRequests;
   schedules: Schedules;
+  placements: Placements;
+  guard: Guard;
+  remote: RemoteAccess;
 }
 
 export function capabilities(rt: Runtime): Record<ProviderId, ProviderCapabilities> {
   return { claude: rt.adapters.claude.capabilities(), codex: rt.adapters.codex.capabilities() };
 }
 
-export function snapshot(rt: Runtime, d: ReadModelDeps) {
+/** One piece of work as the UI is sent it: the core's session plus its task and what each service knows of it. */
+function sessionView(rt: Runtime, d: ReadModelDeps, s: AgentSession, queuePosition: number | null) {
+  const st = rt.core.state;
+  const live = rt.adapters[s.provider].isLive(s.id);
+  const t = st.tasks.get(s.taskId);
+  return {
+    ...s,
+    projectName: st.projects.get(s.projectId)?.name ?? '?',
+    // The other workspaces the work also touches, by name, so a list can say where it belongs at a glance.
+    extraProjectNames: (s.extraProjectIds ?? []).map((id) => st.projects.get(id)?.name).filter((n) => n !== undefined),
+    taskTitle: t?.title ?? '?',
+    completion: t ? completionOf(t, s) : ('working' as const),
+    task: t
+      ? { humanSteps: t.humanSteps, acceptanceCriteria: t.acceptanceCriteria, checkCommand: t.checkCommand, autoFix: t.autoFix, fixRounds: t.fixRounds, maxFixRounds: MAX_FIX_ROUNDS, validation: t.validation, validating: t.validating, acceptedAt: t.acceptedAt, kind: t.kind ?? null, kindPinned: !!t.kindPinned }
+      : null,
+    guarded: d.guard.levelOf(s.id),
+    worktree: d.workspaces.view(s.id),
+    pullRequest: d.pullRequests.view(s.id),
+    /** It was placed by itself (or by a pick when asked) and can be done over in another workspace. */
+    movable: d.placements.movable(s.id),
+    queuePosition,
+    activity: d.journal.activityOf(s.id),
+    deferredMessage: d.sessions.deferredOf(s.id),
+    live,
+    transcriptRev: d.journal.revOf(s.id),
+    resources: d.processes.resourcesOf(s, live),
+  };
+}
+
+/**
+ * Work that was put away grows without end, and is nearly all of the work there is. It is not part of what is pushed on
+ * every change: the UI is told its revision, and asks for the list (archiveList) or one piece (oneSession) when a screen
+ * shows it.
+ */
+export function archiveList(rt: Runtime) {
+  const st = rt.core.state;
+  return {
+    rev: archiveRev(rt),
+    sessions: [...st.sessions.values()].filter((s) => s.archived).sort((a, b) => b.updatedAt - a.updatedAt).map((s) => ({
+      id: s.id, archived: true, provider: s.provider, projectId: s.projectId, projectName: st.projects.get(s.projectId)?.name ?? '?', taskTitle: st.tasks.get(s.taskId)?.title ?? '?', lifecycle: s.lifecycle, updatedAt: s.updatedAt,
+    })),
+  };
+}
+/** Changes whenever something put away, or what is put away, does. Not an order: only whether it is the same. */
+export function archiveRev(rt: Runtime): string {
+  const st = rt.core.state;
+  let n = 0;
+  let h = 7;
+  const take = (text: string) => { for (let i = 0; i < text.length; i++) h = (Math.imul(h, 31) + text.charCodeAt(i)) | 0; };
+  for (const s of st.sessions.values()) {
+    if (!s.archived) continue;
+    n++;
+    take(`${s.id}${s.updatedAt}${s.lifecycle}${s.projectId}${st.tasks.get(s.taskId)?.title ?? ''}`);
+  }
+  for (const p of st.projects.values()) take(p.name);
+  return `${st.generation}.${n}.${(h >>> 0).toString(36)}`;
+}
+/** One piece of work by its id, put away or not; null when there is none. */
+export function oneSession(rt: Runtime, d: ReadModelDeps, id: string) {
+  const s = rt.core.state.sessions.get(id);
+  return s ? sessionView(rt, d, s, d.scheduler.positions().get(id) ?? null) : null;
+}
+
+/** `history: false`: without the work that was put away and the requests already settled (what the UI is pushed). */
+export function snapshot(rt: Runtime, d: ReadModelDeps, { history = true }: { history?: boolean } = {}) {
   const st = rt.core.state;
   const items = [...st.items.values()].sort((a, b) => a.createdAt - b.createdAt);
   const working = [...st.sessions.values()].filter((s) => !s.archived);
   const queuePos = d.scheduler.positions();
-  const sessions = [...st.sessions.values()]
+  const sessions = (history ? [...st.sessions.values()] : [...working])
     .sort((a, b) => b.updatedAt - a.updatedAt)
-    .map((s) => {
-      const live = rt.adapters[s.provider].isLive(s.id);
-      const t = st.tasks.get(s.taskId);
-      return {
-        ...s,
-        projectName: st.projects.get(s.projectId)?.name ?? '?',
-        // The other workspaces the work also touches, by name, so a list can say where it belongs at a glance.
-        extraProjectNames: (s.extraProjectIds ?? []).map((id) => st.projects.get(id)?.name).filter((n) => n !== undefined),
-        taskTitle: t?.title ?? '?',
-        completion: t ? completionOf(t, s) : ('working' as const),
-        task: t
-          ? { humanSteps: t.humanSteps, acceptanceCriteria: t.acceptanceCriteria, checkCommand: t.checkCommand, autoFix: t.autoFix, fixRounds: t.fixRounds, maxFixRounds: MAX_FIX_ROUNDS, validation: t.validation, validating: t.validating, acceptedAt: t.acceptedAt, kind: t.kind ?? null, kindPinned: !!t.kindPinned }
-          : null,
-        worktree: d.workspaces.view(s.id),
-        pullRequest: d.pullRequests.view(s.id),
-        queuePosition: queuePos.get(s.id) ?? null,
-        activity: d.journal.activityOf(s.id),
-        deferredMessage: d.sessions.deferredOf(s.id),
-        live,
-        transcriptRev: d.journal.revOf(s.id),
-        resources: d.processes.resourcesOf(s, live),
-      };
-    });
+    .map((s) => sessionView(rt, d, s, queuePos.get(s.id) ?? null));
   const decorate = (i: AttentionItem) => ({
     ...i,
     projectName: st.projects.get(i.projectId)?.name ?? '?',
@@ -72,8 +120,10 @@ export function snapshot(rt: Runtime, d: ReadModelDeps) {
   });
   const { processCount, workingSetBytes } = d.processes.totals();
   const live = sessions.filter((s) => !s.archived);
+  const settled = history ? items.filter((i) => i.status !== 'pending' && i.status !== 'answering').slice(-300) : [];
   return {
     now: Date.now(),
+    ...(history ? {} : { archiveRev: archiveRev(rt) }),
     generation: st.generation,
     counts: {
       needsAttention: items.filter((i) => i.status === 'pending').length,
@@ -93,8 +143,8 @@ export function snapshot(rt: Runtime, d: ReadModelDeps) {
     queue: { length: d.scheduler.length, blockedBy: d.scheduler.blockedBy(), freeMemoryMB: d.scheduler.freeMemoryMB() },
     resources: { processCount, workingSetBytes, scope: 'Control Roomが起動した全エージェントプロセス群の合計（ワーキングセット、共有ページは重複計上）' },
     projects: [...st.projects.values()].map((p) => ({ ...p, envCount: d.secrets.count(p.id) })),
-    // Open requests, plus a bounded tail of settled ones: the page never needs the whole history.
-    items: [...items.filter((i) => i.status === 'pending' || i.status === 'answering'), ...items.filter((i) => i.status !== 'pending' && i.status !== 'answering').slice(-300)].sort((a, b) => a.createdAt - b.createdAt).map(decorate),
+    // Open requests, plus a bounded tail of settled ones (none in what is pushed).
+    items: [...items.filter((i) => i.status === 'pending' || i.status === 'answering'), ...settled].sort((a, b) => a.createdAt - b.createdAt).map(decorate),
     sessions,
     /** The human's standing preferences, by area, with the limits the settings screen measures them against. */
     knowledge: {
@@ -111,6 +161,8 @@ export function snapshot(rt: Runtime, d: ReadModelDeps) {
     chats: d.chats.view(),
     /** Work that starts by itself at set times (スケジュール), with what may be known of each one's webhook and variables. */
     schedules: d.schedules.view(),
+    /** スマホから操作: on or off, the devices let in, and one asking to be. */
+    remote: d.remote.view(),
     /** Voice input: whether the speech recogniser's model is on this machine yet. */
     voice: d.voice.view(),
     capabilities: capabilities(rt),

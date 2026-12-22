@@ -12,13 +12,17 @@
 //              when the human says so (mode 'toggle', started from the button). The recording is sent on while the
 //              human speaks and each piece is answered with the words so far (`feed`): `text` follows the voice
 //   thinking   the words are planned (they are known already: what was said last may be read a moment more)
-//   review     `tasks` are shown for the human's go (settings.voice.confirm); they may rewrite what each asks, and
-//              change where and who
+//   review     `tasks` are shown; the human may rewrite what each asks, and change where and who. One request that
+//              named its workspace starts by itself at `leaveAt`, unless it is touched (or settings.voice.confirmNamed).
+//              Where a workspace was not named, it is asked for: `candidates` are offered and nothing starts without it.
+//              Several pieces of work always wait for the human's go; a reply does unless settings.voice.confirm is off
 //   error      `error` says what went wrong; `text`, if any, can still be taken to the new-work box
 // Every step shows at once; the server is asked afterwards. A newer start or a cancel makes older answers void (`run`).
 import { api, upload } from './api.js';
 import { sendMessage, startWork } from './actions.js';
+import { departWait, learn, place } from './departures.js';
 import { store } from './store.js';
+import { approvalFor, keepWorkspaces, recall as remembered } from './usual.js';
 import { micGranted, micProblem, openMic } from './voice-capture.js';
 
 /** A hold shorter than this, or a recording this quiet, is not a request: the layer just closes. */
@@ -42,6 +46,8 @@ let run = 0;
 let mic = null;
 let limit = null;
 let taskKey = 0;
+/** The start of work that named its workspace, a moment from now. */
+let leaving = null;
 /**
  * The recording on its way to the server while it is being made: { id, mic, ok, sent, timer, busy, onLive }. `sent` is
  * the chain of pieces (each goes after the one before); `ok` turns false when a piece could not be sent, and the
@@ -58,13 +64,12 @@ let earlyTimer = null;
 /** An early microphone not taken by a start within this long is closed again. */
 const EARLY_MS = 3000;
 
-const closed = () => ({ phase: 'off', mode: 'hold', live: false, text: '', tasks: [], error: '', replyTo: '' });
+const closed = () => ({ phase: 'off', mode: 'hold', live: false, text: '', tasks: [], error: '', replyTo: '', leaveAt: 0, asked: null });
 const set = (patch) => {
   store.voice = { ...store.voice, ...patch };
   store.changed();
 };
 const fail = (error) => set({ phase: 'error', live: false, error });
-const remembered = (key) => { try { return globalThis.localStorage?.getItem(key) ?? null; } catch { return null; } };
 
 /** How loud the microphone is right now, 0..1. */
 export const voiceLevel = () => mic?.level() ?? 0;
@@ -173,7 +178,11 @@ export function beginVoice(mode = 'hold', { replyTo = '' } = {}) {
   if (busy()) return shut(opening);
   voiceHooks.begin?.();
   const mine = ++run;
-  store.voice = { ...closed(), phase: 'listening', mode, replyTo: sessionOf(replyTo) ? replyTo : '' };
+  clearTimeout(leaving);
+  // Spoken while "どこの作業？" is open: a workspace's name is the answer to it (see answered()).
+  const v = store.voice;
+  const asked = v.asked ?? (v.phase === 'review' && v.tasks.filter((t) => !t.sessionId && !t.projectId).length === 1 ? { tasks: v.tasks, text: v.text } : null);
+  store.voice = { ...closed(), phase: 'listening', mode, asked, replyTo: sessionOf(replyTo) ? replyTo : '' };
   store.changed();
   // Wake the recogniser and the AI that reads the words while the human speaks (the recogniser's model is fetched the
   // first time; the layer shows how far along it is). What the plan will be asked with goes along, so the server can
@@ -216,7 +225,29 @@ export async function endVoice() {
   set({ text });
   const target = sessionOf(store.voice.replyTo);
   if (target) return tidyReply(mine, target, text);
+  if (await answered(mine, text)) return;
   await planVoice(mine, text);
+}
+
+/** What was said is a workspace's name and nothing else, and one was being asked for (here, or above the new-work box). */
+async function answered(mine, text) {
+  const { asked } = store.voice;
+  const waiting = store.departures.findLast((d) => d.state === 'asking');
+  if (!asked && !waiting) return false;
+  const r = await api('/api/route', { text });
+  if (run !== mine) return true;
+  if (r.status !== 200 || r.body.kind !== 'name') return false;
+  if (!asked) {
+    cancelVoice();
+    place(waiting.id, r.body.projectId);
+    return true;
+  }
+  const tasks = asked.tasks.map((t) => (t.sessionId || t.projectId ? t : { ...t, projectId: r.body.projectId }));
+  store.voice = { ...store.voice, tasks, text: asked.text, asked: null };
+  // One request, and now its place: that was all it waited for.
+  if (tasks.length === 1) confirmVoice();
+  else set({ phase: 'review' });
+  return true;
 }
 
 /**
@@ -234,11 +265,29 @@ async function tidyReply(mine, target, heard) {
 /** All that was said, as a reply to `s`; should it become new work instead, it starts where `s` is, with its AI. */
 const replyTask = (s, prompt) => ({ key: `v${++taskKey}`, sessionId: s.id, projectId: s.projectId, extraProjectIds: [...(s.extraProjectIds ?? [])], provider: s.provider, model: s.model ?? '', effort: s.effort ?? '', prompt });
 
-/** The plan is known: wait for the human's go, or go at once (settings.voice.confirm). */
+/** The plan is known: go at once, in a moment, or on the human's word (see `review` above). */
 function ready(tasks) {
-  store.voice = { ...store.voice, tasks };
-  if (store.state?.settings?.voice?.confirm === false) return confirmVoice();
-  set({ phase: 'review' });
+  store.voice = { ...store.voice, tasks, asked: null, leaveAt: 0 };
+  const { confirm, confirmNamed } = store.state?.settings?.voice ?? {};
+  const [t] = tasks;
+  const alone = tasks.length === 1;
+  if (alone && t.sessionId && confirm === false) return confirmVoice();
+  const goes = alone && !t.sessionId && t.sure && t.projectId && !confirmNamed;
+  if (goes && confirm === false) return confirmVoice();
+  if (goes) {
+    const mine = run;
+    clearTimeout(leaving);
+    leaving = setTimeout(() => { if (run === mine && store.voice.leaveAt) confirmVoice(); }, departWait.ms);
+    leaving.unref?.();
+  }
+  set({ phase: 'review', leaveAt: goes ? Date.now() + departWait.ms : 0 });
+}
+
+/** The human is looking closer at the plan (or changing it): it no longer starts by itself. */
+export function holdVoice() {
+  if (!store.voice.leaveAt) return;
+  clearTimeout(leaving);
+  set({ leaveAt: 0 });
 }
 
 /** Which AI the human last chose by hand in each workspace (kept by the new-work box): a hint for the planner. */
@@ -257,7 +306,7 @@ async function planVoice(mine, text) {
   const r = await api('/api/voice/plan', { text, lastProjectId: remembered('crProject'), usual: usualChoices() });
   if (run !== mine) return;
   if (r.status !== 200) return fail(r.body.error || '依頼を読み取れませんでした');
-  const tasks = (r.body.tasks ?? []).map((t) => ({ key: `v${++taskKey}`, sessionId: sessionOf(t.sessionId) ? t.sessionId : '', projectId: t.projectId, extraProjectIds: [], provider: t.provider, model: t.model ?? '', effort: t.effort ?? '', prompt: t.prompt }));
+  const tasks = (r.body.tasks ?? []).map((t) => ({ key: `v${++taskKey}`, sessionId: sessionOf(t.sessionId) ? t.sessionId : '', projectId: t.projectId, extraProjectIds: [], provider: t.provider, model: t.model ?? '', effort: t.effort ?? '', prompt: t.prompt, sure: t.sure === true, candidates: t.candidates ?? [], heard: t.heard ?? '', planned: t.projectId }));
   if (!tasks.length) return fail('依頼が見つかりませんでした');
   ready(tasks);
 }
@@ -271,6 +320,8 @@ export function setVoiceTask(key, patch) {
   const t = store.voice.tasks.find((x) => x.key === key);
   if (!t) return;
   Object.assign(t, patch);
+  clearTimeout(leaving);
+  store.voice.leaveAt = 0;
   store.changed();
 }
 
@@ -290,12 +341,6 @@ export function dropVoiceTask(key) {
   set({ tasks });
 }
 
-/** The workspace's own approval setting, as the new-work box would start from (a mode this agent lacks: ask every time). */
-const approvalFor = (project, provider) => {
-  const mode = project?.approvalMode ?? 'auto';
-  return mode === 'edits' && provider !== 'claude' ? 'ask' : mode;
-};
-
 /** Put `text` into the reply box of work `sessionId`, after what is already written there (store.composerFill). */
 function fillReplyBox(sessionId, text) {
   const had = (store.composerDrafts.get(sessionId) ?? '').trim();
@@ -312,9 +357,14 @@ async function sendReply(t) {
   store.notice(`「${title}」に送れませんでした: ${r.body.error || `送信できませんでした (${r.status})`}（話した内容は入力欄に戻してあります）`);
 }
 
+/** Work whose workspace is still to be said: nothing starts before it is. */
+export const voiceAsks = () => store.voice.tasks.some((t) => !t.sessionId && !t.projectId);
+
 /** Start every planned piece of work and send every reply. Each shows at once; the layer closes. */
 export function confirmVoice() {
-  if (!store.voice.tasks.length) return;
+  if (!store.voice.tasks.length || voiceAsks()) return;
+  clearTimeout(leaving);
+  const heardAll = store.voice.text;
   // A request rubbed out by hand is one the human no longer wants; with none left, there is nothing to send.
   const tasks = store.voice.tasks.map((t) => ({ ...t, prompt: t.prompt.trim() })).filter((t) => t.prompt);
   if (!tasks.length) return cancelVoice();
@@ -332,8 +382,12 @@ export function confirmVoice() {
     const others = (t.extraProjectIds ?? []).filter((id) => id !== t.projectId && store.state.projects.some((p) => p.id === id));
     const names = [project.name, ...others.map((id) => store.state.projects.find((p) => p.id === id).name)];
     // No `worktree`: left out, the workspace's own setting decides (Sessions.start).
-    void startWork({ text: t.prompt, suffix: '', provider: t.provider, model: t.model, effort: t.effort, approvalMode: approvalFor(project, t.provider), codexPolicy: '', workspaces: [t.projectId, ...others], projectName: names.join('・') }, {
+    const by = t.planned === undefined ? 'manual' : t.sure && t.projectId === t.planned ? (tasks.length > 1 ? 'split' : 'named') : 'asked';
+    if (by === 'asked') void learn(t.heard ? { text: heardAll, projectId: t.projectId, wrong: { projectId: t.planned, heard: t.heard } } : { text: heardAll, projectId: t.projectId });
+    void startWork({ text: t.prompt, suffix: '', provider: t.provider, model: t.model, effort: t.effort, approvalMode: approvalFor(project, t.provider), codexPolicy: '', workspaces: [t.projectId, ...others], projectName: names.join('・'),
+      ...(by === 'manual' ? {} : { placed: { by, named: t.sure ? t.planned : null, offered: t.candidates, heard: by === 'asked' ? '' : t.heard } }) }, {
       keepDraft: true,
+      onProject: (id, extra) => keepWorkspaces(id, extra),
       onFail: (message) => store.notice(`「${title}」を始められませんでした: ${message}`),
     });
   }
@@ -362,6 +416,7 @@ export function cancelVoice() {
   coolVoice();
   run++;
   clearTimeout(limit);
+  clearTimeout(leaving);
   stopFeed();
   mic?.cancel();
   mic = null;

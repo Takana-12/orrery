@@ -1,5 +1,5 @@
 // Real Electron input against two things that are easy to break without noticing:
-//  - the window itself never scrolls (only the rail and the screen do), even when hidden text sits far down a long
+//  - the window itself never scrolls (only the screen does), even when hidden text sits far down a long
 //    list or the connection banner is shown;
 //  - in a question, the written answer is a choice of its own: typing chooses it, choosing another option afterwards
 //    sends that option although the text stays in the box.
@@ -24,8 +24,8 @@ const pageFixture = `<script type="module">
 const long = (n, f) => Array.from({ length: n }, (_, i) => f(i)).join('');
 document.querySelector('#banner').hidden = false;
 document.querySelector('#banner').textContent = 'Orreryとの接続が切れました。';
-document.querySelector('#rail').innerHTML = '<div class="rail-scroll">' + long(40, (i) => '<button class="strip"><span></span><span class="t">作業 ' + i + '</span></button>') +
-  '<div class="group" id="far-group"><span class="sr-only">実行中</span>4</div>' + long(10, (i) => '<button class="strip"><span></span><span class="t">実行中 ' + i + '</span></button>') + '</div>';
+document.querySelector('#corner').hidden = false;
+document.querySelector('#corner').innerHTML = '<button class="c-home"></button><div class="c-lights">' + long(6, (i) => '<button class="c-light you"><i></i><span class="name">作業 ' + i + '</span></button>') + '</div>';
 document.querySelector('#main').innerHTML = '<div class="pad">' + long(80, (i) => '<p>行 ' + i + '</p>') + '<p id="far-main"><span class="sr-only">隠し</span>最後</p></div>';
 document.querySelector('#live').textContent = '読み上げ';
 window.ready = true;
@@ -99,11 +99,11 @@ async function verify() {
     let s = await pageScroll();
     assert.equal(s.height, s.view, 'nothing reaches below the window, banner shown and hidden text far down');
     assert.equal(await run('document.querySelector(".app").getBoundingClientRect().bottom'), s.view, 'the app ends at the window edge under the banner');
-    await run('window.scrollTo(0, 500); document.querySelector("#far-group").scrollIntoView(); document.querySelector("#far-main").scrollIntoView()');
+    await run('window.scrollTo(0, 500); document.querySelector(".c-light:last-child .name").scrollIntoView(); document.querySelector("#far-main").scrollIntoView()');
     await sleep(100);
     s = await pageScroll();
     assert.equal(s.top, 0, 'not even a script moves the window');
-    assert.ok(await run('document.querySelector(".rail-scroll").scrollTop > 0 && document.querySelector("#main").scrollTop > 0'), 'the rail and the screen still scroll inside');
+    assert.ok(await run('document.querySelector("#main").scrollTop > 0'), 'the screen still scrolls inside');
     win.webContents.sendInputEvent({ type: 'mouseWheel', x: 600, y: 400, deltaX: 0, deltaY: -2000 });
     await sleep(150);
     assert.equal((await pageScroll()).top, 0, 'the wheel moves no window either');
@@ -111,10 +111,11 @@ async function verify() {
     s = await pageScroll();
     assert.equal(s.height, s.view, 'and without the banner');
     await screenshot('page');
-    // Phones keep the page scroll (one column, the list under the screen).
+    // The same on a narrow window.
     win.setContentSize(500, 800);
     await until(() => run('innerWidth === 500'), 'phone width');
-    assert.ok((await pageScroll()).height > 800, 'a phone scrolls the page itself');
+    s = await pageScroll();
+    assert.equal(s.height, s.view, 'a narrow window does not scroll either');
     win.setContentSize(1200, 800);
 
     // ---- the written answer is a choice ----

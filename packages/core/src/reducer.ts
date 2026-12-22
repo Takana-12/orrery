@@ -77,7 +77,7 @@ export function apply(state: CoreState, stored: StoredEvent): CoreState {
       return state;
     }
     case 'project.added':
-      state.projects.set(e.projectId, { id: e.projectId, name: e.name, rootPath: e.rootPath, createdAt: at, useWorktree: false, preamble: '', approvalMode: 'auto', captureKnowledge: true, description: '' });
+      state.projects.set(e.projectId, { id: e.projectId, name: e.name, rootPath: e.rootPath, createdAt: at, useWorktree: false, preamble: '', approvalMode: 'auto', captureKnowledge: true, description: '', aliases: [] });
       return state;
     case 'project.renamed': {
       const p = state.projects.get(e.projectId);
@@ -91,6 +91,7 @@ export function apply(state: CoreState, stored: StoredEvent): CoreState {
       if (p && e.approvalMode !== undefined) p.approvalMode = e.approvalMode;
       if (p && e.captureKnowledge !== undefined) p.captureKnowledge = e.captureKnowledge;
       if (p && e.description !== undefined) p.description = e.description;
+      if (p && e.aliases !== undefined) p.aliases = [...e.aliases];
       return state;
     }
     case 'task.created':

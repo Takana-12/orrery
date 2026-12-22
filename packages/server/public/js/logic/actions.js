@@ -1,8 +1,8 @@
 // Everything the human can do, as functions the UI calls. Each one shows its expected effect at once (see store.js),
 // then talks to the server and records the outcome in the store; none touches the DOM.
 // Answers are { status, body } (status 200 = done).
-import { api, upload } from './api.js';
-import { actEffect, answerEffect, loginEffect, manyEffect, messageEffect, projectAddEffect, projectEffect, projectRenameEffect, settingsEffect, stepEffect, stepRunEffect } from './optimistic.js';
+import { api, dropAsked, upload } from './api.js';
+import { actEffect, answerEffect, loginEffect, manyEffect, messageEffect, projectAddEffect, projectEffect, projectRenameEffect, remoteEffect, settingsEffect, stepEffect, stepRunEffect } from './optimistic.js';
 import { domainRemoveEffect, domainSetEffect, entryAddEffect, entryRemoveEffect, entryUpdateEffect, knowledgeSeenEffect, knowledgeSettingsEffect, tuneSendEffect } from './knowledge.js';
 import { draftOf, missingOf, missingText, scheduleRemoveEffect, scheduleRunEffect, scheduleSaveEffect, saveBody } from './schedules.js';
 import { UNCONFIRMED_MS, openPlainStep } from './selectors.js';
@@ -68,7 +68,7 @@ export const loadRaw = (ref) => api(`/api/raw/${ref}`);
 // ---- sessions ---------------------------------------------------------------------------------------------
 
 /** What each action is called when it has to be named in a message. */
-const ACTION_WORD = { interrupt: '中断', stop: 'プロセスの終了', cleanup: '残ったプロセスの終了', seen: '既読', archive: '片付け', unarchive: '一覧に戻す操作', check: '検証', accept: '完了', reopen: '作業に戻す操作', rename: '名前の変更', kind: '種類の変更', unsend: '取り消し', finish: '完了扱い' };
+const ACTION_WORD = { interrupt: '中断', stop: 'プロセスの終了', cleanup: '残ったプロセスの終了', seen: '既読', archive: '片付け', unarchive: '作業に戻す操作', check: '検証', accept: '完了', reopen: '作業に戻す操作', rename: '名前の変更', kind: '種類の変更', 'guard/end': '確認の解除', unsend: '取り消し', finish: '完了扱い' };
 
 /** One of: interrupt, stop, cleanup, seen, archive, unarchive, check, accept, reopen, rename, kind, unsend, finish. */
 export async function act(sessionId, action, body) {
@@ -208,22 +208,25 @@ export const reportCommand = (sessionId, command, exitCode, output) =>
 // ---- new work ---------------------------------------------------------------------------------------------
 
 /**
- * Start a piece of work. It shows in the rail at once (store.sending); the server is asked afterwards.
- * `draft`: { text, suffix, provider, model, effort, approvalMode, worktree, codexPolicy, workspaces, projectName }.
+ * Start a piece of work. It shows on home at once (store.sending); the server is asked afterwards.
+ * `draft`: { text, suffix, provider, model, effort, approvalMode, worktree, codexPolicy, workspaces, projectName, placed }.
+ * `placed`: how its workspace was settled when it was not chosen beforehand (departures.js); such work can be moved.
  * `workspaces`: where, main one first (project ids, or "path:<folder>" for a folder to register first). Callers with a
  * single one may give `projectId` / `folder` instead.
  * `hooks` let the screen follow along without this function knowing about it:
- *   onQueued()            the work is in the rail: clear the input
+ *   onQueued()            the work is on screen: clear the input
  *   afterQueued()         the screen has been redrawn
  *   onProject(projectId, extraProjectIds)  where it went (picked folders have been registered by now)
  *   onFail(message, text) it could not be sent: put the words back
  *   keepDraft             the work did not come from the new-work box (voice): leave what is being written there
  */
+let sendingId = 0;
 export async function startWork(draft, hooks = {}) {
   const body = { provider: draft.provider, prompt: draft.text + draft.suffix, checkCommand: null, autoFix: false, model: draft.model || null, effort: draft.effort || null, approvalMode: draft.approvalMode };
   if (typeof draft.worktree === 'boolean') body.worktree = draft.worktree;
   if (draft.provider === 'codex' && draft.codexPolicy && draft.approvalMode !== 'auto') body.codex = { approvalPolicy: draft.codexPolicy };
-  const entry = { title: draft.text.trim().replace(/\s+/g, ' ').slice(0, 40), provider: draft.provider, projectName: draft.projectName, sessionId: null, error: null };
+  if (draft.placed) body.placed = draft.placed;
+  const entry = { id: ++sendingId, title: draft.text.trim().replace(/\s+/g, ' ').slice(0, 40), provider: draft.provider, projectName: draft.projectName, sessionId: null, error: null };
   store.sending.push(entry);
   if (!hooks.keepDraft) store.newDraft.prompt = '';
   hooks.onQueued?.();
@@ -249,9 +252,32 @@ export async function startWork(draft, hooks = {}) {
   const r = await api('/api/sessions', { ...body, projectId, ...(extraProjectIds.length ? { extraProjectIds } : {}) });
   if (r.status !== 200) return fail(r.body.error || '始められませんでした');
   entry.sessionId = r.body.sessionId;
-  // The note under the box cuts the title to the screen width itself, so it gets more than the rail's 40 characters.
-  store.newDraft.sent = { id: r.body.sessionId, title: draft.text.trim().replace(/\s+/g, ' ').slice(0, 200), at: Date.now() };
+  // The note under the box cuts the title to the screen width itself, so it gets more than the entry's 40 characters.
+  store.newDraft.sent = { id: r.body.sessionId, title: draft.text.trim().replace(/\s+/g, ' ').slice(0, 200), at: Date.now(), where: draft.placed ? draft.projectName : '' };
   store.changed();
+}
+
+/**
+ * Work was started in the wrong workspace: the server stops it there and starts the same request in `projectId`.
+ * Answers with the new work's id, or null. What changed in the first workspace is said, and stands in both records.
+ */
+export async function moveWork(sessionId, projectId) {
+  const s = store.state.sessions.find((x) => x.id === sessionId);
+  const to = store.state.projects.find((p) => p.id === projectId);
+  if (!s || !to || store.moving.has(sessionId)) return null;
+  store.moving.set(sessionId, to.name);
+  store.changed();
+  const r = await api(`/api/sessions/${sessionId}/move`, { projectId });
+  store.moving.delete(sessionId);
+  if (r.status !== 200) {
+    store.errors.set(sessionId, r.body.error || `移せませんでした (${r.status})`);
+    store.notice(`「${s.taskTitle}」を ${to.name} へ移せませんでした: ${store.errors.get(sessionId)}`);
+    return null;
+  }
+  const c = r.body.changed;
+  const n = c ? c.files.length : 0;
+  store.notice(`${to.name} でやり直しています。${!c ? `${s.projectName} で変わったファイルは分かりません` : n || c.committed.length ? `${s.projectName} で変わったファイルが${n}件あります（元には戻していません。一覧は作業の記録にあります）` : `${s.projectName} のファイルは変わっていません`}`, c && (n || c.committed.length) ? 'bad' : 'good');
+  return r.body;
 }
 
 /** Work that the server now lists no longer needs its "sending" placeholder. */
@@ -276,10 +302,14 @@ export const startLogin = (provider) => withEffect(loginEffect(provider), () => 
 export const refreshAuth = (provider) => api(`/api/auth/${provider}/refresh`, {});
 
 /** Read the usage of both services and remember it for the screens that show it. */
-export async function loadUsage() {
-  const r = await api('/api/usage');
-  if (r.status === 200) store.limitsCache = { at: Date.now(), data: r.body };
-  return r;
+let usageAsked = null;
+/** Read again and again, from more than one place: one question at a time, shared, however long the answer takes. */
+export function loadUsage() {
+  usageAsked ??= api('/api/usage').then((r) => {
+    if (r.status === 200) store.limitsCache = { at: Date.now(), data: r.body };
+    return r;
+  }).finally(() => (usageAsked = null));
+  return usageAsked;
 }
 
 // ---- settings, stored data, the app itself ---------------------------------------------------------------------
@@ -289,6 +319,21 @@ export async function setSettings(patch) {
   if (r.status !== 200) store.notice(`設定を変えられませんでした: ${r.body.error || r.status}`);
   return r;
 }
+// ---- スマホから操作 (only from here; the phone cannot change any of it) ----
+async function remote(effect, path, body, what) {
+  const r = await withEffect(effect, () => api(`/api/remote${path}`, body));
+  if (r.status !== 200) store.notice(`${what}: ${r.body.error || r.status}`);
+  return r;
+}
+export const setRemote = (on) => remote(remoteEffect({ on, open: on ? undefined : false }), '', { on }, on ? 'スマホからの操作をオンにできませんでした' : 'スマホからの操作をオフにできませんでした');
+export const setRemoteAwake = (on) => remote(remoteEffect({ keepAwake: on }), '/keep-awake', { on }, '設定を変えられませんでした');
+export const setRemoteStrict = (strict) => remote(remoteEffect({ strict }), '/strict', { on: strict }, '設定を変えられませんでした');
+export const startPairing = () => remote(remoteEffect({}), '/pairing/start', {}, '番号を出せませんでした');
+export const cancelPairing = () => remote(remoteEffect({ pairing: null }), '/pairing/cancel', {}, '取り消せませんでした');
+export const answerPairing = (allow) => remote(remoteEffect(allow ? { allowed: true } : { pairing: null }), `/pairing/${allow ? 'allow' : 'deny'}`, {}, '端末を許可できませんでした');
+export const removeRemoteDevice = (id) => remote(remoteEffect({ removed: id }), `/devices/${id}/remove`, {}, '解除できませんでした');
+export const loadRemoteLog = () => api('/api/remote/log');
+
 /** Voice input: the AI that plans the work from what was said, and whether the plan waits for the human's go. */
 export async function setVoiceSettings(patch) {
   const r = await withEffect(settingsEffect({ voice: patch }), () => api('/api/settings', { voice: patch }));
@@ -341,6 +386,12 @@ export async function setProjectApproval(projectId, approvalMode) {
 export async function setProjectDescription(projectId, description) {
   const r = await withEffect(projectEffect(projectId, { description }), () => api(`/api/projects/${projectId}/options`, { description }));
   if (r.status !== 200) store.notice(`説明を保存できませんでした: ${r.body.error || r.status}`);
+  return r;
+}
+/** Other ways this workspace's name is written (misheard spellings): work that names one goes there. */
+export async function setProjectAliases(projectId, aliases) {
+  const r = await withEffect(projectEffect(projectId, { aliases }), () => api(`/api/projects/${projectId}/options`, { aliases }));
+  if (r.status !== 200) store.notice(`別名を保存できませんでした: ${r.body.error || r.status}`);
   return r;
 }
 /** The message put at the head of the first message of every new piece of work in this project. */
@@ -426,12 +477,14 @@ export const loadAppUpdate = () => api('/api/app-update');
 
 /**
  * Stop Orrery entirely: the app, its server and every agent it started. The screen says so at once; if the server
- * cannot be asked, that is taken back and the reason shown.
+ * cannot be asked, or does not answer, that is taken back and the reason shown. It waits behind nothing: whatever else
+ * was asked and is still open is dropped first.
  */
 export async function shutdownApp() {
   store.shuttingDown = true;
   store.changed();
-  const r = await api('/api/shutdown', {});
+  dropAsked();
+  const r = await api('/api/shutdown', {}, { ms: 10_000 });
   if (r.status !== 200) {
     store.shuttingDown = false;
     store.notice(`停止できませんでした: ${r.body.error || r.status}`);

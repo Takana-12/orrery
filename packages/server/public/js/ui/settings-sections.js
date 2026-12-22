@@ -1,5 +1,5 @@
 // The settings screen's table of contents: which sections it has, in order, and which one is being read.
-// The settings view draws a heading per entry; the rail lists the same entries while the settings screen is open.
+// The settings view draws a heading per entry; its table of contents (settings-toc.js) lists the same ones.
 
 /** The sections of the settings screen, top to bottom. `id` names the anchor; `icon` and `title` are its heading. */
 export const SETTINGS_SECTIONS = [
@@ -11,6 +11,7 @@ export const SETTINGS_SECTIONS = [
   { id: 'preamble', icon: 'send', title: 'デフォルトメッセージ' },
   { id: 'knowledge', icon: 'bulb', title: 'こだわり' },
   { id: 'projects', icon: 'folder', title: 'プロジェクト' },
+  { id: 'remote', icon: 'plug', title: 'スマホから操作' },
   { id: 'shortcuts', icon: 'bolt', title: 'ショートカット' },
   { id: 'storage', icon: 'archive', title: '保存データ' },
   { id: 'update', icon: 'restore', title: 'アプリの更新' },

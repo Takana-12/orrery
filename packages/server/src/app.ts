@@ -22,6 +22,8 @@ import { openTarget } from './application/open-path.ts';
 import { SqliteStore } from './infrastructure/sqlite-store.ts';
 import { Worktrees } from './infrastructure/worktree.ts';
 import { AttachmentFiles } from './infrastructure/attachment-files.ts';
+import { tailscale } from './infrastructure/tailscale.ts';
+import type { Tailscale } from './infrastructure/tailscale.ts';
 import { pullRequestOf } from './infrastructure/shell.ts';
 import { postHook } from './infrastructure/webhook.ts';
 import type { HookMessage } from './infrastructure/webhook.ts';
@@ -34,15 +36,22 @@ import { Accounts } from './application/accounts.ts';
 import { Assistant } from './application/assistant.ts';
 import { Checker } from './application/checker.ts';
 import { HttpError } from './application/errors.ts';
+import { Guard } from './application/guard.ts';
+import { Held } from './application/held.ts';
 import { Housekeeping } from './application/housekeeping.ts';
 import { Journal } from './application/journal.ts';
 import { Knowledge } from './application/knowledge.ts';
 import { KnowledgeTune } from './application/knowledge-tune.ts';
+import { Once } from './application/once.ts';
+import { Phone } from './application/phone.ts';
 import { Processes } from './application/processes.ts';
 import { PullRequests } from './application/pull-requests.ts';
 import { Reader } from './application/reader.ts';
-import { capabilities, snapshot } from './application/read-model.ts';
+import { Placements, type PlacedInput } from './application/placements.ts';
+import { Routing } from './application/routing.ts';
+import { archiveList, capabilities, oneSession, snapshot } from './application/read-model.ts';
 import type { Runtime } from './application/runtime.ts';
+import { RemoteAccess } from './application/remote-access.ts';
 import { Scheduler } from './application/scheduler.ts';
 import { Schedules } from './application/schedules.ts';
 import type { ScheduleInput } from './application/schedules.ts';
@@ -68,6 +77,10 @@ export interface AppOptions {
   clearShellCache?: () => Promise<void>;
   codex?: CodexStartOptions;
   claude?: ClaudeOptions;
+  /** Stand-ins for the real agents (tests: nothing is started, no account is used). */
+  adapters?: (sink: ProviderSink) => { claude: ClaudeAdapter; codex: CodexAdapter };
+  /** This machine's Tailscale (tests give their own). */
+  tailscale?: Tailscale;
   /** The speech recogniser (tests give their own; by default it runs on this machine, see infrastructure/speech.ts). */
   speech?: Speech;
   /** How a schedule's result reaches its webhook (tests give their own; by default an HTTPS POST, infrastructure/webhook.ts). */
@@ -87,6 +100,10 @@ export class App extends EventEmitter {
   readonly core: ControlCore;
   readonly store: SqliteStore;
   readonly generation: number;
+  /** スマホから操作: on/off and who may (application/remote-access.ts). */
+  readonly remote: RemoteAccess;
+  /** What a phone that was let in can see and do. */
+  readonly phone: Phone;
   private readonly rt: Runtime;
   private readonly codex: CodexAdapter;
   private readonly secrets: Secrets;
@@ -95,6 +112,7 @@ export class App extends EventEmitter {
   private readonly scheduler: Scheduler;
   private readonly workspaces: Workspaces;
   private readonly pullRequests: PullRequests;
+  private readonly guard: Guard;
   private readonly accounts: Accounts;
   private readonly sessions: Sessions;
   private readonly checker: Checker;
@@ -106,6 +124,8 @@ export class App extends EventEmitter {
   private readonly knowledgeTune: KnowledgeTune;
   private readonly voice: Voice;
   private readonly schedules: Schedules;
+  private readonly routing: Routing;
+  private readonly placements: Placements;
   private readonly speech: Speech;
   private readonly opts: AppOptions;
   private sampler: NodeJS.Timeout | null = null;
@@ -124,6 +144,8 @@ export class App extends EventEmitter {
     this.core = new ControlCore({ store: this.store, onEvent: () => this.changed(), onPassiveAnswer: (item, answer) => this.reader.deliver(item, answer) });
     (rt as { core: ControlCore }).core = this.core;
     this.journal = new Journal(rt, redact);
+    this.guard = new Guard(rt);
+    this.remote = new RemoteAccess({ store: this.store, tailscale: opts.tailscale ?? tailscale, notify: () => rt.notify() });
     this.processes = new Processes(rt);
     this.scheduler = new Scheduler(rt, redact);
     this.workspaces = new Workspaces(rt, new Worktrees(home), this.journal, this.processes, redact);
@@ -136,18 +158,24 @@ export class App extends EventEmitter {
     this.chats = new SideChats(rt, this.journal, this.secrets.redact, { cwd: chatDir, attachments: files.dir });
     // Advancing the generation retires whatever the previous process left open (see reducer 'core.started').
     this.generation = this.core.start();
+    const held = new Held(rt, redact);
+    held.reportLost(this.journal);
     setTimeout(() => this.workspaces.retryRemovals(), 3000).unref();
 
-    const claude = new ClaudeAdapter(this.providerSink(), opts.claude);
-    this.codex = new CodexAdapter(this.providerSink(), opts.codex);
+    const made = opts.adapters?.(this.providerSink());
+    const claude = made?.claude ?? new ClaudeAdapter(this.providerSink(), opts.claude);
+    this.codex = made?.codex ?? new CodexAdapter(this.providerSink(), opts.codex);
     rt.adapters = { codex: this.codex, claude };
     const assistant = new Assistant(rt, claude, { claude, codex: this.codex });
     this.knowledge = new Knowledge(rt, this.journal, assistant, redact);
     this.knowledgeTune = new KnowledgeTune(rt, this.knowledge, assistant, redact);
     // Speech is recognised on this machine; its model lives in the data folder, downloaded on first use.
     this.speech = opts.speech ?? new ChosenSpeech(join(home, 'models'), () => rt.notify(), () => rt.core.state.settings.voice.recognizer);
-    this.voice = new Voice(rt, { speech: this.speech, assistant, accounts: this.accounts });
-    this.sessions = new Sessions(rt, { scheduler: this.scheduler, secrets: this.secrets, journal: this.journal, workspaces: this.workspaces, assistant, knowledge: this.knowledge, attachmentsDir: files.dir });
+    this.routing = new Routing(rt, assistant);
+    this.voice = new Voice(rt, { speech: this.speech, assistant, accounts: this.accounts, routing: this.routing });
+    this.sessions = new Sessions(rt, { scheduler: this.scheduler, secrets: this.secrets, journal: this.journal, workspaces: this.workspaces, assistant, knowledge: this.knowledge, attachmentsDir: files.dir, guard: this.guard, held });
+    this.phone = new Phone(rt, { sessions: this.sessions, workspaces: this.workspaces, journal: this.journal, guard: this.guard, level: () => this.remote.level, once: new Once(this.store), redact });
+    this.placements = new Placements(rt, this.sessions, this.journal, (x) => this.routing.learn(x));
     this.usageResumer = new UsageResumer(rt, this.sessions, this.journal, (provider) => this.accounts.refreshLimits(provider));
     this.checker = new Checker(rt, this.sessions, this.secrets, this.journal);
     this.reader = new Reader(rt, this.sessions, this.secrets, this.journal, assistant);
@@ -245,16 +273,21 @@ export class App extends EventEmitter {
   refreshAuth(provider: ProviderId) { return this.accounts.refresh(provider); }
   startLogin(provider: ProviderId) { return this.accounts.startLogin(provider); }
   usageSummary() { return this.accounts.usageSummary(); }
-  listModels(provider: ProviderId, opts?: { fresh?: boolean }) { return this.accounts.listModels(provider, opts); }
+  listModels(provider: ProviderId, opts?: { fresh?: boolean; maxAgeMs?: number }) { return this.accounts.listModels(provider, opts); }
 
   addProject(path: string, name?: string) { return this.sessions.addProject(path, name); }
   renameProject(projectId: string, name: string) { return this.sessions.renameProject(projectId, name); }
-  setProjectOptions(projectId: string, options: { useWorktree?: unknown; preamble?: unknown; approvalMode?: unknown; captureKnowledge?: unknown; description?: unknown }) { return this.sessions.setProjectOptions(projectId, options); }
+  setProjectOptions(projectId: string, options: { useWorktree?: unknown; preamble?: unknown; approvalMode?: unknown; captureKnowledge?: unknown; description?: unknown; aliases?: unknown }) { return this.sessions.setProjectOptions(projectId, options); }
   /** New work from a request: which schedule a piece of work belongs to is never taken from outside. */
-  startSession(input: StartSessionInput) {
-    const { scheduleId: _, ...rest } = input ?? ({} as StartSessionInput);
-    return this.sessions.start(rest);
+  startSession(input: StartSessionInput & { placed?: PlacedInput }) {
+    const { scheduleId: _, placed, ...rest } = input ?? ({} as StartSessionInput & { placed?: PlacedInput });
+    return this.placements.start(rest, placed);
   }
+  routeRequest(input: { text?: unknown }) { return this.routing.route(input); }
+  suggestPlaces(input: { text?: unknown; shown?: unknown }) { return this.routing.suggest(input); }
+  learnPlace(input: Parameters<Routing['learn']>[0]) { return this.routing.learn(input); }
+  forgetAlias(projectId: string, alias: unknown) { return this.routing.forget(projectId, alias); }
+  moveSession(sessionId: string, projectId: string) { return this.placements.move(sessionId, projectId); }
   sendMessage(sessionId: string, text: string, options: { effort?: unknown } = {}) { return this.sessions.send(sessionId, text, options); }
   cancelDeferred(sessionId: string) { return this.sessions.cancelDeferred(sessionId); }
   interrupt(sessionId: string) { return this.sessions.interrupt(sessionId); }
@@ -270,6 +303,11 @@ export class App extends EventEmitter {
   runForHuman(sessionId: string, command: string, runId?: string, dir?: string, at?: CommandAt) { return this.sessions.runForHuman(sessionId, command, runId, dir, at); }
   commandDir(sessionId: string, command: string, at?: CommandAt) { return this.sessions.commandDir(sessionId, command, at); }
   answer(itemId: string, answer: AttentionAnswer) { return this.sessions.answer(itemId, answer); }
+  /** Work steered from the phone goes back to its own approval setting: only the human at this PC decides that. */
+  endGuard(sessionId: string) {
+    if (!this.core.state.sessions.has(sessionId)) throw new HttpError(404, '該当するセッションがありません');
+    this.guard.set(sessionId, null);
+  }
   setSettings(patch: Partial<Settings>) { return this.sessions.setSettings(patch); }
   runCheck(sessionId: string) { return this.checker.run(sessionId); }
 
@@ -330,12 +368,17 @@ export class App extends EventEmitter {
 
   capabilities() { return capabilities(this.rt); }
 
-  /** The one document the UI is sent. */
-  snapshot() {
-    return snapshot(this.rt, { scheduler: this.scheduler, processes: this.processes, workspaces: this.workspaces, journal: this.journal, sessions: this.sessions, chats: this.chats, knowledgeTune: this.knowledgeTune, voice: this.voice, accounts: this.accounts, secrets: this.secrets, pullRequests: this.pullRequests, schedules: this.schedules });
+  /** The one document the UI is sent. `history: false` leaves out what was put away and settled (see read-model.ts). */
+  snapshot(opts?: { history?: boolean }) { return snapshot(this.rt, this.readDeps(), opts); }
+  /** The work that was put away, as rows; and one piece of work in full. */
+  archive() { return archiveList(this.rt); }
+  session(id: string) { return oneSession(this.rt, this.readDeps(), id); }
+  private readDeps() {
+    return { scheduler: this.scheduler, processes: this.processes, workspaces: this.workspaces, journal: this.journal, sessions: this.sessions, chats: this.chats, knowledgeTune: this.knowledgeTune, voice: this.voice, accounts: this.accounts, secrets: this.secrets, pullRequests: this.pullRequests, schedules: this.schedules, placements: this.placements, guard: this.guard, remote: this.remote };
   }
 
   async shutdown(opts: { archiveCodexThreads?: boolean } = {}): Promise<void> {
+    this.remote.end();
     if (this.sampler) clearInterval(this.sampler);
     this.accounts.stop();
     this.speech.close();

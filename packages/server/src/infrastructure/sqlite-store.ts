@@ -3,7 +3,7 @@
 // to rebuild state. Nothing here is sent anywhere: it is a local file.
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
-import type { CoreEvent, EventStore, StoredEvent } from '#core';
+import type { CoreEvent, EventStore, GuardLevel, StoredEvent } from '#core';
 
 export interface TranscriptEntry {
   seq: number;
@@ -70,13 +70,119 @@ export class SqliteStore implements EventStore {
         id TEXT PRIMARY KEY,
         body TEXT NOT NULL
       );
+      -- How each piece of work came to its workspace (see application/placements.ts). body is the Placement as JSON.
+      CREATE TABLE IF NOT EXISTS placements (
+        session_id TEXT PRIMARY KEY,
+        body TEXT NOT NULL
+      );
       -- Scheduled work (see application/schedules.ts). body is the schedule as JSON, without any secret: its webhook
       -- and its environment variables are in project_env under the scope "schedule:<id>", encrypted like a project's.
       CREATE TABLE IF NOT EXISTS schedules (
         id TEXT PRIMARY KEY,
         body TEXT NOT NULL
       );
+      -- Operation from the phone (application/remote-access.ts): on/off and the paired devices, as JSON by key.
+      -- A device's credential is kept only as a hash.
+      CREATE TABLE IF NOT EXISTS remote_config (
+        key TEXT PRIMARY KEY,
+        body TEXT NOT NULL
+      );
+      -- What the phone asked for (application/once.ts): the id it chose, recorded BEFORE anything is done, so the same
+      -- request arriving again is answered and never done twice. result NULL: begun, and never seen to end.
+      CREATE TABLE IF NOT EXISTS remote_requests (
+        id TEXT PRIMARY KEY,
+        at INTEGER NOT NULL,
+        device_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        about TEXT,
+        fingerprint TEXT NOT NULL,
+        status INTEGER,
+        result TEXT
+      );
+      CREATE INDEX IF NOT EXISTS remote_requests_at ON remote_requests (at);
+      -- Work steered from the phone (application/guard.ts). The first version had no level: all of it was 'strict'.
+      CREATE TABLE IF NOT EXISTS guarded_sessions (
+        session_id TEXT PRIMARY KEY,
+        level TEXT NOT NULL DEFAULT 'strict'
+      );
+      -- Instructions accepted but not yet handed to the agent (application/held.ts): waiting for a turn or a free slot.
+      CREATE TABLE IF NOT EXISTS held_messages (
+        session_id TEXT PRIMARY KEY,
+        at INTEGER NOT NULL,
+        text TEXT NOT NULL
+      );
     `);
+    const has = this.db.prepare("SELECT 1 FROM pragma_table_info('guarded_sessions') WHERE name = 'level'").get();
+    if (!has) this.db.exec("ALTER TABLE guarded_sessions ADD COLUMN level TEXT NOT NULL DEFAULT 'strict'");
+  }
+
+  savePlacement(p: { sessionId: string }): void {
+    this.db.prepare('INSERT INTO placements (session_id, body) VALUES (?, ?) ON CONFLICT(session_id) DO UPDATE SET body = excluded.body').run(p.sessionId, JSON.stringify(p));
+  }
+
+  readPlacements<T>(): T[] {
+    return (this.db.prepare('SELECT body FROM placements').all() as unknown as { body: string }[]).map((r) => JSON.parse(r.body) as T);
+  }
+
+  /** What the human first asked in this session, in full. */
+  firstRequest(sessionId: string): string | null {
+    const r = this.db.prepare("SELECT text FROM transcript WHERE session_id = ? AND role = 'user' ORDER BY seq LIMIT 1").get(sessionId) as unknown as { text: string } | undefined;
+    return r?.text ?? null;
+  }
+
+  /** What the human first asked in each session (its beginning): what past requests in a workspace were like. */
+  firstRequests(after = 0, maxChars = 1500): { seq: number; sessionId: string; text: string }[] {
+    return this.db
+      .prepare("SELECT t.seq AS seq, t.session_id AS sessionId, substr(t.text, 1, ?) AS text FROM transcript t JOIN (SELECT MIN(seq) AS seq FROM transcript WHERE role = 'user' GROUP BY session_id) f ON f.seq = t.seq WHERE t.seq > ? ORDER BY t.seq")
+      .all(maxChars, after) as unknown as { seq: number; sessionId: string; text: string }[];
+  }
+
+  readRemote<T>(key: string): T | null {
+    const row = this.db.prepare('SELECT body FROM remote_config WHERE key = ?').get(key) as unknown as { body: string } | undefined;
+    return row ? (JSON.parse(row.body) as T) : null;
+  }
+
+  writeRemote(key: string, body: unknown): void {
+    this.db.prepare('INSERT INTO remote_config (key, body) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET body = excluded.body').run(key, JSON.stringify(body));
+  }
+
+  /** Record a request before it is done. False when its id is already recorded. */
+  beginRequest(r: { id: string; deviceId: string; kind: string; about: string | null; fingerprint: string }): boolean {
+    const done = this.db.prepare('INSERT INTO remote_requests (id, at, device_id, kind, about, fingerprint) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING').run(r.id, Date.now(), r.deviceId, r.kind, r.about, r.fingerprint);
+    return Number(done.changes) === 1;
+  }
+
+  endRequest(id: string, status: number, result: unknown): void {
+    this.db.prepare('UPDATE remote_requests SET status = ?, result = ? WHERE id = ?').run(status, JSON.stringify(result ?? null), id);
+  }
+
+  readRequest(id: string): { fingerprint: string; deviceId: string; status: number | null; result: unknown } | null {
+    const r = this.db.prepare('SELECT fingerprint, device_id AS deviceId, status, result FROM remote_requests WHERE id = ?').get(id) as unknown as { fingerprint: string; deviceId: string; status: number | null; result: string | null } | undefined;
+    return r ? { ...r, result: r.result === null ? null : JSON.parse(r.result) } : null;
+  }
+
+  recentRequests(limit: number): { at: number; deviceId: string; kind: string; about: string | null; status: number | null }[] {
+    return this.db.prepare('SELECT at, device_id AS deviceId, kind, about, status FROM remote_requests ORDER BY at DESC, rowid DESC LIMIT ?').all(limit) as unknown as { at: number; deviceId: string; kind: string; about: string | null; status: number | null }[];
+  }
+
+  readGuarded(): { id: string; level: GuardLevel }[] {
+    // Anything but the known lighter word is the strict one.
+    return (this.db.prepare('SELECT session_id AS id, level FROM guarded_sessions').all() as unknown as { id: string; level: string }[]).map((r) => ({ id: r.id, level: r.level === 'risky' ? 'risky' : 'strict' }));
+  }
+
+  setGuarded(sessionId: string, level: GuardLevel | null): void {
+    if (level === null) this.db.prepare('DELETE FROM guarded_sessions WHERE session_id = ?').run(sessionId);
+    else this.db.prepare('INSERT INTO guarded_sessions (session_id, level) VALUES (?, ?) ON CONFLICT(session_id) DO UPDATE SET level = excluded.level').run(sessionId, level);
+  }
+
+  /** Null: nothing is held for this work any more. */
+  setHeld(sessionId: string, text: string | null): void {
+    if (text === null) this.db.prepare('DELETE FROM held_messages WHERE session_id = ?').run(sessionId);
+    else this.db.prepare('INSERT INTO held_messages (session_id, at, text) VALUES (?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET text = excluded.text').run(sessionId, Date.now(), text);
+  }
+
+  readHeld(): { sessionId: string; text: string }[] {
+    return this.db.prepare('SELECT session_id AS sessionId, text FROM held_messages ORDER BY at').all() as unknown as { sessionId: string; text: string }[];
   }
 
   saveSchedule(schedule: { id: string }): void {

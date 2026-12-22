@@ -12,6 +12,7 @@ import { Assistant } from '../src/application/assistant.ts';
 import type { AssistantModel, HelperModel } from '../src/application/assistant.ts';
 import { HttpError } from '../src/application/errors.ts';
 import type { Runtime } from '../src/application/runtime.ts';
+import { Routing } from '../src/application/routing.ts';
 import { MAX_VOICE_BYTES, Voice } from '../src/application/voice.ts';
 import { ChosenSpeech, DEFAULT_SPEECH_MODEL, QUICK_SPEECH_MODEL, SPEECH_MODELS, SPEECH_SAMPLE_RATE, SherpaSpeech, dropLoop, joinTranscripts, splitAtPauses, tidyTranscript } from '../src/infrastructure/speech.ts';
 import { PauseCutter } from '../src/infrastructure/speech-cut.ts';
@@ -25,7 +26,7 @@ function setup(opts: { plan?: (input: VoicePlanInput) => { tasks: VoiceTask[] } 
   const events = new MemoryEventStore();
   const core = new ControlCore({ store: events } as never);
   core.start();
-  const rt = { core, closing: false, notify: () => {}, adapters: {} } as unknown as Runtime;
+  const rt = { core, store: { firstRequests: () => [] }, closing: false, notify: () => {}, adapters: {} } as unknown as Runtime;
   const heard: Float32Array[] = [];
   const speech: Speech & { prepared: number; warmed: number } = {
     prepared: 0,
@@ -46,7 +47,7 @@ function setup(opts: { plan?: (input: VoicePlanInput) => { tasks: VoiceTask[] } 
     view: () => ({ claude: { loggedIn: signedIn.claude, plan: null, loginInProgress: false, error: null }, codex: { loggedIn: signedIn.codex, plan: null, loginInProgress: false, error: null } }),
     listModels: opts.models ?? (async (p: ProviderId) => (p === 'claude' ? [{ id: 'default', label: '既定' }, { id: 'opus', label: 'Opus', efforts: ['low', 'medium'], isDefault: true }] : [{ id: 'gpt', label: 'GPT' }])),
   };
-  const voice = new Voice(rt, { speech, assistant, accounts: accounts as never });
+  const voice = new Voice(rt, { speech, assistant, accounts: accounts as never, routing: new Routing(rt, assistant) });
   return { core, events, voice, speech, heard, asked, tidied, warmed };
 }
 
@@ -102,6 +103,34 @@ test('the planner is shown every workspace, every signed-in agent and the human\
   assert.deepEqual(input.agents.map((x) => [x.provider, x.models.map((m) => m.id)]), [['claude', ['opus']], ['codex', ['gpt']]], 'the "default" pseudo-model is not offered');
   assert.equal((await t.voice.plan({ text: 'x', lastProjectId: a })).tasks.length, 1);
   assert.equal(t.asked[1]!.input.defaultProjectId, a);
+});
+
+test('a planned piece of work has a workspace only where the words name one; otherwise it is left open, with some to pick', async () => {
+  let project = '';
+  const t = setup({ plan: () => ({ tasks: [{ sessionId: '', projectId: project, provider: 'claude', model: 'opus', effort: 'medium', prompt: '設定画面を直して' }] }) });
+  const orrery = t.core.addProject('Orrery', process.cwd());
+  const ledger = t.core.addProject('Ledger', tmpdir());
+  project = ledger;
+  const plan = async (text: string) => (await t.voice.plan({ text })).tasks.map((x) => [x.projectId, x.sure, x.candidates]);
+  assert.deepEqual(await plan('Orreryで設定画面を直して'), [[orrery, true, []]], 'the words win over the planner');
+  assert.deepEqual(await plan('設定画面を直して'), [['', false, [ledger, orrery]]], 'the planner only orders what is offered');
+  assert.deepEqual(await plan('orallyで設定画面を直して'), [['', false, [orrery, ledger]]], 'a misheard name is offered first, never taken');
+  assert.deepEqual(await plan('Orreryで設定を直して。あとLedgerで表を直して'), [['', false, [orrery, ledger]]], 'two places, one piece of work: asked');
+  assert.deepEqual(await plan('Orreryです'), [[orrery, false, []]], 'a name alone starts nothing');
+  t.core.setProjectOptions(orrery, { aliases: ['orally'] });
+  assert.deepEqual(await plan('orallyで設定画面を直して'), [[orrery, true, []]]);
+  assert.ok(t.asked.at(-1)!.input.words?.includes('orally→Orrery'), 'the planner spells it right, too');
+});
+
+test('of two places named, one may be answered as a reply: the other piece keeps the place that was said', async () => {
+  let ids = { orrery: '', ledger: '', session: '' };
+  const t = setup({ plan: () => ({ tasks: [
+    { sessionId: ids.session, projectId: ids.orrery, provider: 'claude', model: 'opus', effort: '', prompt: 'それでお願い' },
+    { sessionId: '', projectId: ids.ledger, provider: 'claude', model: 'opus', effort: 'medium', prompt: '表を直して' }] }) });
+  const orrery = t.core.addProject('Orrery', process.cwd());
+  ids = { orrery, ledger: t.core.addProject('Ledger', tmpdir()), session: t.core.createSession({ projectId: orrery, provider: 'claude', title: '設定' }).id };
+  const { tasks } = await t.voice.plan({ text: 'Orreryの設定はそれでお願い。あとLedgerで表を直して' });
+  assert.deepEqual(tasks.map((x) => [x.sessionId, x.projectId, x.sure]), [[ids.session, orrery, false], ['', ids.ledger, true]]);
 });
 
 test('open work is offered as something the words may answer: not what was put away or accepted', async () => {

@@ -10,6 +10,7 @@ import { defaultDataDir } from '#host';
 import { App } from './app.ts';
 import { startHttp } from './interface/http/server.ts';
 import type { AppUpdater } from './interface/http/server.ts';
+import { PhoneServer } from './interface/phone/server.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -86,6 +87,9 @@ export async function launch(opts: LaunchOptions = {}): Promise<Launched> {
     await app.shutdown().catch(() => {});
     throw (e as NodeJS.ErrnoException).code === 'EADDRINUSE' ? new PortInUseError(port) : e;
   }
+  // The phone's own entrance: a different port that answers a handful of requests. Closed unless it was turned on.
+  const phonePort = Number(process.env.CONTROL_ROOM_PHONE_PORT ?? port + 1);
+  app.remote.attach(new PhoneServer({ app, port: phonePort, uiDir: resolve(here, '../phone'), sharedDir: resolve(here, '../public/js/logic') }));
   // The token travels in the URL fragment, which is never sent to the server or put in Referer.
   return { app, url: `http://127.0.0.1:${port}/#token=${token}`, port, home, logProblem, shutdown };
 }

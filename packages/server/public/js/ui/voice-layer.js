@@ -1,18 +1,19 @@
 // The voice layer: one level above the screen on the right. Opened on the home screen, it is not a screen of its own:
 // the home screen's own sphere takes the voice (it swells and comes forward, everything around it recedes; app.css,
 // body[data-voice=home]) and only the words and the controls appear, where the new-work box was. Opened on any other
-// screen, the rail stays in view (and in use: its list, limits and buttons work as ever) and everything right of it dissolves (body[data-voice=on]); only this
-// is left there: its own sphere, what was heard, and the work it became.
+// screen, that screen dissolves (body[data-voice=on]); only this is left: its own sphere, what was heard, and the work
+// it became.
 // Opened by holding Space (a short press, released sooner, keeps its old meaning) or by the home screen's sphere.
 // Opened on a piece of work's screen, what is said is a reply to it. (The microphone chip of a text box does not open
 // this layer: it writes what is said straight into its box, ui/dictate.js.)
 import { isSendKey } from '../logic/send-key.js';
+import { departWait } from '../logic/departures.js';
 import { store } from '../logic/store.js';
-import { beginVoice, cancelVoice, confirmVoice, coolVoice, dropVoiceTask, endVoice, setVoicePrompt, setVoiceTask, voiceLevel, voiceReplyTargets, voiceToBox, warmVoice } from '../logic/voice.js';
+import { beginVoice, cancelVoice, confirmVoice, coolVoice, dropVoiceTask, endVoice, holdVoice, setVoicePrompt, setVoiceTask, voiceAsks, voiceLevel, voiceReplyTargets, voiceToBox, warmVoice } from '../logic/voice.js';
 import { aiPicker } from './ai-picker.js';
 import { $, el, put, sync } from './dom.js';
 import { icon } from './icons.js';
-import { menuAnchor, multiPicker, picker } from './menu.js';
+import { multiPicker, picker } from './menu.js';
 import { go, route } from './shell.js';
 import { wordFor } from './vocabulary.js';
 import { voiceOrb } from './voice-orb.js';
@@ -39,10 +40,12 @@ function arm(goTo = null) {
   held = true;
   shortGo = goTo;
   clearTimeout(timer);
-  // What the words are for is decided where the key went down: on a piece of work's screen they answer it (held again
+  // What the words are for is decided where the key went down: on a piece of work's screen, or in
+  // its reply box on the home screen's panel, they answer it (held again
   // in the open layer, they keep what they were for).
   const r = route();
-  const replyTo = store.voice.phase !== 'off' ? store.voice.replyTo : r.view === 'session' ? r.id : '';
+  const box = document.activeElement?.closest?.('[data-reply-to]');
+  const replyTo = store.voice.phase !== 'off' ? store.voice.replyTo : r.view === 'session' ? r.id : box?.dataset.replyTo ?? '';
   warmVoice();
   timer = setTimeout(() => {
     timer = null;
@@ -84,14 +87,8 @@ export function voiceKey(e, typing) {
     e.preventDefault();
     return true;
   }
-  // A dialog opened over the layer (the rail's update button asks first) keeps its own keys: Esc closes it, not the layer.
+  // A dialog opened over the layer keeps its own keys: Esc closes it, not the layer.
   if (e.target?.closest?.('dialog[open]')) return true;
-  // The rail stays in use under the layer: a key pressed there is its own (a button's Enter or Space, Tab along it);
-  // only Esc still closes the layer. Nothing reaches the shortcuts of the screens under it.
-  if (e.target?.closest?.('#rail')) {
-    if (e.key === 'Escape') { e.preventDefault(); cancelVoice(); }
-    return true;
-  }
   // Open: the keyboard belongs to the layer, nothing reaches the screens under it.
   // Rewriting a planned request in place: keys are typing. Enter (or Esc) ends the rewrite and gives the keyboard
   // back to the layer, so the next Enter sends; Shift+Enter is a new line, the send key (Ctrl+Enter, or Enter when
@@ -154,17 +151,6 @@ function voiceBlur() {
 export function mountVoice() {
   document.addEventListener('keyup', voiceKeyup);
   window.addEventListener('blur', voiceBlur);
-  // A click on the rail while the layer is open does what it always does; then the keyboard goes back to the layer, so
-  // Enter still sends and Space held still speaks (unless the click put the focus somewhere of its own, a dialog).
-  // The rail's foot is a menu, and a menu sits in <body>: a pick there counts as a click on the rail too.
-  const inRail = (node) => !!menuAnchor(node)?.closest?.('#rail');
-  document.addEventListener('click', (e) => {
-    if (store.voice.phase === 'off' || !inRail(e.target)) return;
-    setTimeout(() => {
-      const a = document.activeElement;
-      if (store.voice.phase !== 'off' && (!a || a === document.body || inRail(a))) $('voice').focus({ preventScroll: true });
-    });
-  });
 }
 
 // ---- the layer itself ------------------------------------------------------------------------------------------
@@ -172,10 +158,8 @@ export function mountVoice() {
 let layer = null;
 /** What had the focus when the layer opened: it gets it back. */
 let before = null;
-/** What the layer took out of use when it opened (what is right of the rail; on a narrow screen, the rail too). */
+/** What the layer took out of use when it opened. */
 let shut = [];
-/** One column: the layer covers the rail as well. */
-const narrow = matchMedia('(max-width: 560px)');
 
 function build() {
   const root = $('voice');
@@ -245,17 +229,33 @@ function taskRow(t) {
   });
   const projects = store.state.projects.filter((p) => !p.pending);
   // Workspaces tick on and off as in the new-work box: the first ticked is the main one, the rest go along with it.
-  const where = !reply && multiPicker({ ic: 'folder', label: 'ワークスペース', value: [t.projectId, ...(t.extraProjectIds ?? [])].filter(Boolean), options: projects.map((p) => ({ value: p.id, label: p.name, sub: p.rootPath })),
+  const where = !reply && multiPicker({ ic: 'folder', label: 'ワークスペース', empty: 'どこの作業？', value: [t.projectId, ...(t.extraProjectIds ?? [])].filter(Boolean), options: projects.map((p) => ({ value: p.id, label: p.name, sub: p.rootPath })),
     onChange: (list) => setVoiceTask(t.key, { projectId: list[0] ?? '', extraProjectIds: list.slice(1) }) });
   const who = !reply && aiPicker({ value: { provider: t.provider, model: t.model, effort: t.effort }, onChange: (c) => setVoiceTask(t.key, c) });
+  // Not said where: the likeliest ones to press, right under the words. Pressed on the only request, it starts there.
+  const ask = !reply && !t.projectId && el('div', { class: 'vt-ask' }, icon('question', 's amber'), el('b', {}, 'どこの作業？'),
+    (t.candidates ?? []).filter((id) => projects.some((p) => p.id === id)).map((id) => el('button', { type: 'button', 'data-place': id, onclick: () => { setVoiceTask(t.key, { projectId: id, extraProjectIds: [] }); if (store.voice.tasks.length === 1) confirmVoice(); } }, projects.find((p) => p.id === id).name)));
   const drop = reply ? 'この返信は送らない' : 'この作業は始めない';
   return el('div', { class: `voice-task${reply ? ' reply' : ''}` },
-    el('textarea', { class: 'vt-prompt', rows: 1, spellcheck: 'false', 'aria-label': reply ? '送る内容' : '頼む内容', value: t.prompt, oninput: (e) => setVoicePrompt(t.key, e.target.value) }),
+    el('textarea', { class: 'vt-prompt', rows: 1, spellcheck: 'false', 'aria-label': reply ? '送る内容' : '頼む内容', value: t.prompt, onfocus: () => holdVoice(), oninput: (e) => setVoicePrompt(t.key, e.target.value) }),
+    ask,
     el('div', { class: 'vt-meta' }, to.node, where && where.node, who && who.node, el('span', { class: 'grow' }),
       el('button', { type: 'button', class: 'quiet ib vt-drop', title: drop, 'aria-label': drop, onclick: () => dropVoiceTask(t.key) }, icon('x', 's'))));
 }
 
 const ib = (ic, label, onclick, cls = 'quiet ib') => el('button', { type: 'button', class: cls, title: label, 'aria-label': label, onclick }, icon(ic));
+
+/** It starts by itself in a moment: said beside the button that starts it now, with the time running out under it. */
+function leavingNote(v) {
+  const run = el('span', { class: 'dep-run', 'aria-hidden': 'true' });
+  run.style.setProperty('--gone', `${Math.min(0, v.leaveAt - departWait.ms - Date.now())}ms`);
+  return el('button', { type: 'button', class: 'quiet v-leaving', title: '自動で始めるのを止める', onclick: () => holdVoice() }, icon('pause', 's'), 'まもなく始めます', run);
+}
+function sendBtn(allReplies) {
+  const b = ib('send', voiceAsks() ? 'どこの作業かを選ぶと始められます' : allReplies ? '送る (Enter)' : '始める (Enter)', () => confirmVoice(), 'primary ib');
+  b.disabled = voiceAsks();
+  return b;
+}
 
 /** The controls under the layer: what stops or goes back at the left, what moves on at the right end. */
 function barFor(v) {
@@ -269,7 +269,7 @@ function barFor(v) {
   if (v.phase === 'listening') return v.mode === 'toggle' ? [cancel, grow, ib('check', '話し終える (Enter)', () => endVoice(), 'primary ib')] : [];
   if (v.phase === 'thinking') return [cancel, grow];
   // The plan's words are rewritten where they are shown: no trip to another box.
-  if (v.phase === 'review') return [cancel, again('quiet ib'), grow, ib('send', allReplies ? '送る (Enter)' : '始める (Enter)', () => confirmVoice(), 'primary ib')];
+  if (v.phase === 'review') return [cancel, again('quiet ib'), grow, v.leaveAt > 0 && leavingNote(v), sendBtn(allReplies)];
   return [cancel, v.text && toBox, grow, again('ib')];
 }
 
@@ -287,8 +287,7 @@ export function drawVoice() {
   const home = route().view === 'inbox';
   if (on && !shown) {
     before = document.activeElement;
-    // The rail stays in use beside the layer; only what is under the layer is taken out of reach.
-    shut = [...document.querySelectorAll(narrow.matches ? '.app, .chat-dock' : '.main, .rail-grip, .chat-dock')];
+    shut = [...document.querySelectorAll('.app, .chat-dock')];
     for (const n of shut) n.inert = true;
     root.focus({ preventScroll: true });
   } else if (!on && shown) {
@@ -329,8 +328,8 @@ export function drawVoice() {
     if (v.phase === 'listening') layer.text.scrollTop = layer.text.scrollHeight;
   }
   layer.text.hidden = !heard;
-  sync(layer.tasks, v.phase === 'review' ? v.tasks : [], (t) => t.key, (t) => `${t.key}|${t.sessionId}`, taskRow);
-  const barSig = `${v.phase}|${v.mode}|${!!v.text}|${v.replyTo}|${v.tasks.map((t) => !!t.sessionId).join()}`;
+  sync(layer.tasks, v.phase === 'review' ? v.tasks : [], (t) => t.key, (t) => `${t.key}|${t.sessionId}|${!!t.projectId}`, taskRow);
+  const barSig = `${v.phase}|${v.mode}|${!!v.text}|${v.replyTo}|${v.tasks.map((t) => !!t.sessionId).join()}|${v.leaveAt}|${voiceAsks()}`;
   if (layer.bar.dataset.sig !== barSig) {
     layer.bar.dataset.sig = barSig;
     put(layer.bar, barFor(v));

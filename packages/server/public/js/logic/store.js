@@ -13,8 +13,10 @@ const NOTICE_MS = 7000;
 export const store = {
   /** What the UI draws: the server's picture with the effects of unconfirmed actions on top. Null until the first picture. */
   state: null,
-  /** The server's last picture, untouched. */
+  /** The server's last picture, untouched (with the put-away work read so far, see `archived`). */
   server: null,
+  /** Put-away work read so far, which the server's pushes leave out: rows, or in full (logic/archive.js). */
+  archived: [],
   /** Effects of actions the server has not shown yet: { apply(state), confirmed }. */
   effects: [],
   /** Per-start API token. */
@@ -33,9 +35,6 @@ export const store = {
   composerEfforts: new Map(),
   /** sessionId -> [{ id, text }] messages sent from here that the conversation record does not show yet. */
   outbox: new Map(),
-  /** Sessions whose row in the inbox has its reply box open. */
-  replying: new Set(),
-  showAllFinished: false,
   /**
    * Works (by session id) and project checklists (`look:<projectId>`) whose every step is shown, also those that wait on
    * an earlier one. Otherwise only what can be done now shows, and the rest once that is ticked.
@@ -46,22 +45,27 @@ export const store = {
   /** The human closed every request on purpose: do not reopen one by itself. */
   userCollapsed: false,
   lastOpenIds: [],
-  /** New work just sent: shown in the rail at once, before the control room has answered. */
+  /** New work just sent: shown on home at once (logic/orbits.js), before the control room has answered. */
   sending: [],
   /** What is being written on the new-work screen, kept while other screens are open.
    *  `fill`: words to put into the box the next time it is drawn (what was said by voice, to be corrected by hand). */
   // workspaces: the ones ticked in the box (main first), kept while another screen is open; null = not touched yet.
-  newDraft: { prompt: '', error: '', sent: null, fill: null, workspaces: null },
+  // `back`: words that return to the box from work that did not start: they replace what is in it (and contain it).
+  newDraft: { prompt: '', error: '', sent: null, fill: null, back: null, workspaces: null },
+  /** New work whose workspace is not settled, or that starts in a moment (departures.js). */
+  departures: [],
+  /** Work being done over in another workspace: session id -> the workspace's name, until the server has answered. */
+  moving: new Map(),
   /** Voice input, the layer above the screens (see voice.js for the phases). */
-  voice: { phase: 'off', mode: 'hold', live: false, text: '', tasks: [], error: '', replyTo: '' },
-  /** Last plan-limit reading per service (from /api/usage), shared by the rail's batteries and the usage screen. */
+  voice: { phase: 'off', mode: 'hold', live: false, text: '', tasks: [], error: '', replyTo: '', leaveAt: 0, asked: null },
+  /** Last plan-limit reading per service (from /api/usage), shared by the home screen and the usage screen. */
   limitsCache: null,
   /** The human asked to stop the whole app: the page shows that it is stopping and takes no more input. */
   shuttingDown: false,
   updating: false,
   /** "今すぐ確認" was pressed and GitHub has not answered yet. */
   checkingUpdate: false,
-  /** Short messages about something that just happened elsewhere on the page: [{ id, text, tone }]. */
+  /** Short messages about something that just happened elsewhere on the page: [{ id, text, tone, action }]. */
   notices: [],
   /** The schedule whose form is open on the schedules screen (its id; a new one's id too), or null. */
   scheduleOpen: null,
@@ -84,8 +88,23 @@ export const store = {
 
   /** A new picture from the server. Effects it already had the chance to include are dropped. */
   receive(snapshot) {
-    this.server = snapshot;
+    this.server = this.withArchived(snapshot);
     this.effects = this.effects.filter((e) => !e.confirmed);
+    this.rebuild();
+    this.changed();
+  },
+
+  /** A push plus the put-away work read so far. Work the push has is at hand again: the push's own view of it holds. */
+  withArchived(snapshot) {
+    if (!this.archived.length || snapshot.archiveRev === undefined) return snapshot;
+    const live = new Set(snapshot.sessions.map((s) => s.id));
+    return { ...snapshot, sessions: [...snapshot.sessions, ...this.archived.filter((s) => !live.has(s.id))] };
+  },
+  /** Put-away work was read: from now on it is part of the picture. */
+  keepArchived(list) {
+    this.archived = list;
+    if (!this.server) return;
+    this.server = this.withArchived({ ...this.server, sessions: this.server.sessions.filter((s) => !s.archived) });
     this.rebuild();
     this.changed();
   },
@@ -126,9 +145,9 @@ export const store = {
     };
   },
 
-  /** Tell the human something that happened away from where they are looking (a refusal after they moved on). */
-  notice(text, tone = 'bad') {
-    const n = { id: `${Date.now()}-${Math.random()}`, text, tone };
+  /** Tell the human something that happened away from where they are looking (a refusal after they moved on). `action`: { label, run }, one thing to do about it. */
+  notice(text, tone = 'bad', action = null) {
+    const n = { id: `${Date.now()}-${Math.random()}`, text, tone, action };
     this.notices.push(n);
     this.changed();
     setTimeout(() => this.dismissNotice(n.id), NOTICE_MS).unref?.();

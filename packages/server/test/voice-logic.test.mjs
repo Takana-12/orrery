@@ -4,7 +4,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setVoiceSettings } from '../public/js/logic/actions.js';
 import { store } from '../public/js/logic/store.js';
-import { SETTLE_WAIT_MS, beginVoice, cancelVoice, confirmVoice, coolVoice, dropVoiceTask, endVoice, setVoicePrompt, setVoiceTask, voiceIo, voiceLevel, voiceReplyTargets, voiceToBox, warmVoice } from '../public/js/logic/voice.js';
+import { departWait } from '../public/js/logic/departures.js';
+import { SETTLE_WAIT_MS, beginVoice, cancelVoice, confirmVoice, coolVoice, dropVoiceTask, endVoice, holdVoice, setVoicePrompt, setVoiceTask, voiceIo, voiceLevel, voiceReplyTargets, voiceToBox, warmVoice } from '../public/js/logic/voice.js';
 import { beginDictation, dictationKey, endDictation, placeWords, toggleDictation } from '../public/js/logic/dictation.js';
 import { micProblem, toPcm16 } from '../public/js/logic/voice-capture.js';
 
@@ -47,9 +48,14 @@ const SESSIONS = [
   { id: 's4', projectId: 'p1', provider: 'claude', model: 'opus', effort: '', taskTitle: 'ホーム画面', projectName: 'orrery', lifecycle: 'turn_finished', completion: 'unverified', archived: false, updatedAt: 4 },
 ];
 
-function reset({ confirm = true } = {}) {
+/** One request whose workspace was named (`sure`), and one whose workspace was not. */
+const SURE = { tasks: [{ projectId: 'p1', provider: 'claude', model: 'opus', effort: 'medium', prompt: 'ホーム画面のバグを直して。', sure: true, candidates: [], heard: '' }] };
+const UNSURE = { tasks: [{ projectId: '', provider: 'claude', model: 'opus', effort: 'medium', prompt: '設定を直して。', sure: false, candidates: ['p2', 'p1'], heard: '' }] };
+
+function reset({ confirm = true, confirmNamed = false } = {}) {
   cancelVoice();
   store.effects = [];
+  store.departures = [];
   store.notices.length = 0;
   store.sending.length = 0;
   store.outbox.clear();
@@ -58,7 +64,7 @@ function reset({ confirm = true } = {}) {
   store.newDraft = { prompt: '', error: '', sent: null, fill: null };
   store.receive({
     sessions: structuredClone(SESSIONS), items: [], counts: {},
-    settings: { maxConcurrent: 3, minFreeMemoryMB: 0, voice: { plannerAi: { provider: 'claude', model: 'haiku', effort: '' }, confirm } },
+    settings: { maxConcurrent: 3, minFreeMemoryMB: 0, voice: { plannerAi: { provider: 'claude', model: 'haiku', effort: '' }, confirm, ...(confirmNamed ? { confirmNamed } : {}) } },
     auth: { claude: { loginInProgress: false }, codex: { loginInProgress: false } },
     projects: [{ id: 'p1', name: 'orrery', rootPath: 'C:\\work\\orrery' }, { id: 'p2', name: 'ledger', rootPath: 'C:\\work\\ledger', approvalMode: 'edits', useWorktree: false }],
     voice: { model: { state: 'ready', progress: 1 } },
@@ -100,16 +106,103 @@ test('hold, speak, release: listening shows at once, then what was heard, then t
   assert.ok(started.every((b) => !('worktree' in b)), 'the worktree is left to each workspace\'s own setting');
 });
 
-test('with confirmation off the work starts by itself', async () => {
-  reset({ confirm: false });
-  const calls = server();
-  mic();
-  beginVoice('toggle');
+/** Speak, and let the layer do what it does with what was heard. */
+async function speak(mode = 'toggle', opts) {
+  beginVoice(mode, opts);
   await until(() => store.voice.live);
   await endVoice();
+}
+const started = (calls) => calls.filter((c) => c.path === '/api/sessions').map((c) => c.body);
+
+test('one request that named its workspace starts by itself after a moment; touched, or set so, it waits', async () => {
+  departWait.ms = 60;
+  reset();
+  let calls = server({ '/api/voice/plan': [200, SURE] });
+  mic();
+  await speak();
+  assert.equal(store.voice.phase, 'review', 'where it goes is shown first');
+  assert.ok(store.voice.leaveAt > Date.now());
+  assert.equal(started(calls).length, 0);
+  await until(() => started(calls).length === 1);
   assert.equal(store.voice.phase, 'off');
-  assert.equal(store.sending.length, 2);
-  await until(() => calls.filter((c) => c.path === '/api/sessions').length === 2);
+  assert.deepEqual([started(calls)[0].projectId, started(calls)[0].placed], ['p1', { by: 'named', named: 'p1', offered: [], heard: '' }]);
+
+  for (const touch of [holdVoice, () => setVoiceTask(store.voice.tasks[0].key, { model: 'sonnet' }), cancelVoice]) {
+    reset();
+    calls = server({ '/api/voice/plan': [200, SURE] });
+    await speak();
+    touch();
+    await sleep(120);
+    assert.equal(started(calls).length, 0, 'it no longer starts by itself');
+  }
+  reset({ confirmNamed: true });
+  calls = server({ '/api/voice/plan': [200, SURE] });
+  await speak();
+  assert.deepEqual([store.voice.phase, store.voice.leaveAt], ['review', 0]);
+  reset({ confirm: false });
+  calls = server({ '/api/voice/plan': [200, SURE] });
+  await speak();
+  assert.equal(store.voice.phase, 'off', 'with confirmation off it does not even wait');
+  await until(() => started(calls).length === 1);
+  departWait.ms = 5000;
+});
+
+test('a request that did not say where never starts, whatever the settings, until the human has said where', async () => {
+  for (const confirm of [true, false]) {
+    reset({ confirm });
+    const calls = server({ '/api/voice/plan': [200, UNSURE] });
+    mic();
+    await speak();
+    assert.deepEqual([store.voice.phase, store.voice.leaveAt], ['review', 0]);
+    confirmVoice(); // Enter
+    assert.equal(store.voice.phase, 'review');
+    assert.equal(started(calls).length, 0);
+    setVoiceTask(store.voice.tasks[0].key, { projectId: 'p2' });
+    confirmVoice();
+    await until(() => started(calls).length === 1);
+    assert.deepEqual([started(calls)[0].projectId, started(calls)[0].placed.by, started(calls)[0].placed.offered], ['p2', 'asked', ['p2', 'p1']]);
+    assert.deepEqual(calls.find((c) => c.path === '/api/route/learn').body, { text: 'orreryのバグを直して、それとledgerにテストを足して', projectId: 'p2' }, 'what was heard may hold a misheard name');
+  }
+  // Several pieces of work are always shown first.
+  reset({ confirm: false });
+  const calls = server();
+  await speak();
+  assert.equal(store.voice.phase, 'review');
+  assert.equal(started(calls).length, 0);
+});
+
+test('"where?" can be answered by saying the name; anything else said is a new request', async () => {
+  reset();
+  let calls = server({ '/api/voice/plan': [200, UNSURE], '/api/route': [200, { kind: 'name', projectId: 'p1', heard: 'orrery', candidates: [] }] });
+  mic();
+  await speak();
+  await speak();
+  assert.equal(calls.filter((c) => c.path === '/api/voice/plan').length, 1, 'the answer is not planned as a request');
+  await until(() => started(calls).length === 1);
+  assert.deepEqual([started(calls)[0].projectId, started(calls)[0].prompt], ['p1', '設定を直して。']);
+  // The question above the new-work box is answered the same way.
+  reset();
+  calls = server({ '/api/route': [200, { kind: 'name', projectId: 'p2', heard: 'ledger', candidates: [] }] });
+  store.departures = [{ id: 'd1', state: 'asking', text: '表を直して', suffix: '', ai: { provider: 'claude', model: 'opus', effort: '' }, approvalMode: null, worktree: null, codexPolicy: '', projectId: '', named: null, heard: '', answer: '', candidates: ['p1'], said: '', looking: false, leaveAt: 0, parts: [] }];
+  await speak();
+  await until(() => started(calls).length === 1);
+  assert.deepEqual([started(calls)[0].projectId, started(calls)[0].prompt, store.departures.length, store.voice.phase], ['p2', '表を直して', 0, 'off']);
+  reset();
+  calls = server({ '/api/voice/plan': [200, UNSURE], '/api/route': [200, { kind: 'unknown', heard: '', near: [], candidates: [] }] });
+  await speak();
+  await speak();
+  assert.equal(calls.filter((c) => c.path === '/api/voice/plan').length, 2);
+});
+
+test('a name that led to the wrong workspace is put right when the human changes it', async () => {
+  reset();
+  const calls = server({ '/api/voice/plan': [200, { tasks: [{ ...SURE.tasks[0], heard: 'オルリー' }] }] });
+  mic();
+  await speak();
+  setVoiceTask(store.voice.tasks[0].key, { projectId: 'p2' });
+  confirmVoice();
+  await until(() => calls.some((c) => c.path === '/api/route/learn'));
+  assert.deepEqual(calls.find((c) => c.path === '/api/route/learn').body.wrong, { projectId: 'p1', heard: 'オルリー' });
 });
 
 test('the plan can be changed before it starts: where, who, or not at all', async () => {
@@ -245,6 +338,7 @@ test('cancelling closes at once and a late answer changes nothing; work that can
   beginVoice();
   await until(() => store.voice.live);
   await endVoice();
+  confirmVoice();
   await until(() => store.notices.length === 2);
   assert.match(store.notices[0].text, /「ホーム画面のバグを直して。」を始められませんでした: 断られました/);
   assert.ok(store.sending.every((x) => x.error), 'the rail shows which could not be sent');

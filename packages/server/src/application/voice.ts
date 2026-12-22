@@ -21,6 +21,7 @@ import type { VoiceAgent, VoiceProject, VoiceSession, VoiceTask } from '../../..
 import type { Accounts } from './accounts.ts';
 import type { Assistant } from './assistant.ts';
 import { HttpError } from './errors.ts';
+import type { Routing } from './routing.ts';
 import { message } from './runtime.ts';
 import type { Runtime } from './runtime.ts';
 
@@ -101,7 +102,15 @@ export interface VoiceDeps {
   speech: Speech;
   assistant: Assistant;
   accounts: Pick<Accounts, 'view' | 'listModels'>;
+  routing: Pick<Routing, 'route'>;
 }
+
+/**
+ * A planned piece of work, and how sure its workspace is. `sure`: the human named it, in words. Not sure: `projectId` is
+ * '' and `candidates` are offered, likeliest first; nothing may start until the human has picked. `heard`: the alias
+ * its workspace was known by ('' = its own name): should that turn out wrong, the alias is.
+ */
+export type PlacedVoiceTask = VoiceTask & { sure: boolean; candidates: string[]; heard: string };
 
 export class Voice {
   private readonly rt: Runtime;
@@ -126,13 +135,14 @@ export class Voice {
 
   /**
    * Words whose spelling a recogniser cannot know: the human's own list first, then this app and its agents, and the
-   * names of the workspaces (and their folders).
+   * names of the workspaces (and their folders), with the misheard spellings learnt for them ("orally→Orrery").
    */
   private words(): string[] {
     const { state } = this.rt.core;
     const own = (state.settings.voice.words ?? '').split('\n');
     const places = [...state.projects.values()].flatMap((p) => [p.name, basename(p.rootPath)]);
-    return [...new Set([...own, 'Orrery', 'Claude Code', 'Codex', ...places].map((w) => w.trim()).filter(Boolean))];
+    const misheard = [...state.projects.values()].flatMap((p) => (p.aliases ?? []).map((a) => `${a}→${p.name}`));
+    return [...new Set([...own, 'Orrery', 'Claude Code', 'Codex', ...places, ...misheard].map((w) => w.trim()).filter(Boolean))];
   }
 
   /**
@@ -369,11 +379,11 @@ export class Voice {
    * What was said, as work to start. `lastProjectId` and `usual` are what the page remembers of the human's own
    * choices (the workspace used last, the AI last picked in each workspace): hints, checked against what exists.
    */
-  async plan(input: { text?: unknown; lastProjectId?: unknown; usual?: unknown }): Promise<{ tasks: VoiceTask[] }> {
+  async plan(input: { text?: unknown; lastProjectId?: unknown; usual?: unknown }): Promise<{ tasks: PlacedVoiceTask[] }> {
     const { rt } = this;
     const transcript = String(input.text ?? '').trim().slice(0, VOICE_LIMITS.transcript);
     if (!transcript) throw new HttpError(400, '依頼が空です');
-    const ahead = this.takeGuess(this.planKey(transcript, input)) as Promise<{ tasks: VoiceTask[] }> | null;
+    const ahead = this.takeGuess(this.planKey(transcript, input)) as Promise<{ tasks: PlacedVoiceTask[] }> | null;
     if (ahead) return ahead;
     const state = rt.core.state;
     if (!state.projects.size) throw new HttpError(409, 'ワークスペースがまだありません。先にフォルダを追加してください');
@@ -410,6 +420,28 @@ export class Voice {
     const reading = await this.d.assistant.planVoice({ transcript, projects, agents, sessions: open, defaultProjectId: last, words: this.words() }, { ...choice });
     if (!reading) throw new HttpError(502, `依頼を読み取れませんでした（判断するAI: ${PROVIDER_NAME[choice.provider]}${choice.model ? ` ${choice.model}` : ''}）`);
     if (!reading.tasks.length) throw new HttpError(422, '依頼が見つかりませんでした');
-    return reading;
+    return { tasks: this.placed(transcript, reading.tasks) };
+  }
+
+  /**
+   * The planner's workspaces are opinions. Only a workspace the human named, in words, is taken as said: where the
+   * whole request belongs to one, everything in it goes there; where parts name several, a part is sure if its
+   * workspace is one of those named.
+   */
+  private placed(transcript: string, tasks: VoiceTask[]): PlacedVoiceTask[] {
+    const r = this.d.routing.route({ text: transcript });
+    const fresh = tasks.filter((t) => !t.sessionId);
+    const whole = r.kind === 'named' || r.kind === 'name' ? r.projectId : '';
+    const said = whole ? [whole] : r.kind === 'split' ? [...new Set(r.parts.map((p) => p.projectId).filter(Boolean))] : [];
+    return tasks.map((t) => {
+      const heard = r.kind === 'named' && r.alias ? r.heard : '';
+      if (t.sessionId) return { ...t, sure: false, candidates: [], heard: '' };
+      // A name and nothing else is not yet a request: its place is known, but it does not start by itself.
+      if (whole && fresh.length === 1) return { ...t, projectId: whole, sure: r.kind === 'named', candidates: [], heard };
+      // Several places were named and one thing came out of it all: which of them it is, is the human's to say.
+      if (said.includes(t.projectId) && !(r.kind === 'split' && tasks.length === 1)) return { ...t, sure: true, candidates: [], heard };
+      const candidates = [...new Set([...said, ...(r.kind === 'unknown' ? r.near : []), t.projectId, ...r.candidates])].filter(Boolean).slice(0, 3);
+      return { ...t, projectId: '', sure: false, candidates, heard: '' };
+    });
   }
 }

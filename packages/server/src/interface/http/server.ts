@@ -52,6 +52,11 @@ export function startHttp(opts: HttpOptions): Promise<Server> {
   // ---- state stream: every connected UI is pushed the read model whenever something changed ----
   const streams = new Set<ServerResponse>();
   let scheduled = false;
+  /** What every connected UI is pushed: the work at hand, not the history (GET /api/archive has that). */
+  const frame = (): string => `data: ${JSON.stringify(stateOf(app, opts.appUpdate, { history: false }))}\n\n`;
+  /** The last push without its clock: a change that shows nowhere (a reading of the plan limits, say) is not sent again. */
+  let sent = '';
+  const bodyOf = (f: string): string => f.replace(/"now":\d+/, '');
   app.on('change', () => {
     // Coalesce bursts of events into one push.
     if (scheduled) return;
@@ -59,7 +64,10 @@ export function startHttp(opts: HttpOptions): Promise<Server> {
     setTimeout(() => {
       scheduled = false;
       if (!streams.size) return;
-      const payload = `data: ${JSON.stringify(stateOf(app, opts.appUpdate))}\n\n`;
+      const payload = frame();
+      const body = bodyOf(payload);
+      if (body === sent) return;
+      sent = body;
       for (const res of streams) res.write(payload);
     }, 50);
   });
@@ -90,7 +98,9 @@ export function startHttp(opts: HttpOptions): Promise<Server> {
 
       if (method === 'GET' && path === '/api/stream') {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
-        res.write(`data: ${JSON.stringify(stateOf(app, opts.appUpdate))}\n\n`);
+        const first = frame();
+        sent = streams.size ? sent : bodyOf(first); // others connected may still wait for what is new in this one
+        res.write(first);
         streams.add(res);
         console.log(`[control-room] UI connected (${streams.size} open)`);
         req.on('close', () => streams.delete(res));

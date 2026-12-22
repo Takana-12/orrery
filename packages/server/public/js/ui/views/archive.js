@@ -1,4 +1,5 @@
 import { act } from '../../logic/actions.js';
+import { archiveUnread, wantArchive } from '../../logic/archive.js';
 import { ARCHIVE_FOLD, archiveModel } from '../../logic/selectors.js';
 import { store } from '../../logic/store.js';
 import { $, el, sync } from '../dom.js';
@@ -22,20 +23,21 @@ export function archiveView() {
   const row = (s) =>
     el('div', { class: 'row' }, lamp(s.lifecycle),
       el('button', { class: 'quiet', onclick: () => go(`#/s/${s.id}`) }, ptag(s.provider), s.taskTitle),
-      el('button', { onclick: () => act(s.id, 'unarchive') }, icon('restore', 's'), '一覧に戻す'),
+      el('button', { onclick: () => act(s.id, 'unarchive') }, icon('restore', 's'), '作業に戻す'),
       el('span', { class: 'x' }, new Date(s.updatedAt).toLocaleString()));
   $('main').replaceChildren(el('div', { class: 'pad' },
-    el('h1', {}, icon('archive', 'l'), 'アーカイブ', el('button', { class: 'quiet narrow-only', onclick: () => go('#/') }, icon('back', 's'), '戻る')),
+    el('h1', {}, icon('archive', 'l'), 'アーカイブ'),
     el('div', { class: 'arch-search' }, icon('search', 's dim'), search, clear),
     list, empty));
   const view = {
     key: 'archive',
     update() {
       const q = kept.query.trim();
+      void wantArchive();
       clear.hidden = !search.value;
       const groups = archiveModel(store.state, q);
       empty.hidden = groups.length > 0;
-      empty.textContent = q ? `「${q}」に一致するアーカイブはありません。` : 'アーカイブはありません。';
+      empty.textContent = archiveUnread() ? '' : q ? `「${q}」に一致するアーカイブはありません。` : 'アーカイブはありません。';
       // While searching every match is shown; otherwise each project shows its latest few until opened in full.
       sync(list, groups, (g) => g.key, (g) => {
         const all = !!q || kept.open.has(g.key);

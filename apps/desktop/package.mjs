@@ -38,7 +38,7 @@ const [appDir] = await packager({
   overwrite: true,
   asar: false,
   appVersion: pkg.version,
-  ignore: [/^\/(poc|docs|release|\.git|\.github|fable_.*|control-room\.cmd)($|\/)/, /\/test($|\/)/],
+  ignore: [/^\/(poc|docs|release|\.control-room|\.claude|\.git|\.github|fable_.*|control-room\.cmd)($|\/)/, /\/test($|\/)/],
   ...platform.packagerOptions(root),
 });
 writeFileSync(join(platform.resourcesIn(appDir, pkg.productName), 'build-info.json'), JSON.stringify({ version: pkg.version, builtAt: Date.now(), ...source }, null, 2));

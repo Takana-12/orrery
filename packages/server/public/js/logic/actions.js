@@ -143,6 +143,9 @@ export function confirmSent(sessionId, count) {
 export const loadTranscript = (sessionId, range = {}) =>
   api(`/api/sessions/${sessionId}/transcript${range.after !== undefined ? `?after=${range.after}` : range.before !== undefined ? `?before=${range.before}` : ''}`);
 
+/** What the human said to this work, oldest first. */
+export const loadSent = (sessionId) => api(`/api/sessions/${sessionId}/sent`);
+
 /** Tick a step of the human's own to-do list. On failure the tick is taken back and the error recorded. */
 export async function setStep(sessionId, index, done) {
   store.errors.delete(sessionId);

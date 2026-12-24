@@ -331,7 +331,7 @@ details.raw .subject { margin-top: 6px; }
 .s-meta .pr-merged .pr-state { color: var(--acc); }
 .s-meta .pr-closed .pr-state { color: var(--red); }
 /* Everything about one piece of work, in words: a panel that comes in from the right (views/session-about.js). */
-.session { position: relative; }
+.session { position: relative; overflow-x: clip; } /* the panel slides past the edge: no scrollbar for it */
 .s-about { position: absolute; z-index: 9; right: 0; top: 0; bottom: 0; width: min(380px, 100%); overflow: auto; padding: 10px 14px 24px 22px; background: var(--raise); box-shadow: var(--shadow); outline: none; animation: about-in var(--t) var(--ease); }
 .s-about.leaving { animation: about-out .24s ease-in forwards; }
 @keyframes about-in { from { transform: translateX(100%); } }
@@ -342,6 +342,26 @@ details.raw .subject { margin-top: 6px; }
 .s-meta > * { min-height: 36px; margin: 0; display: flex; align-items: center; }
 .s-meta dt { color: var(--ink-2); }
 .s-meta dd { gap: 6px; min-width: 0; justify-content: flex-end; text-align: right; overflow-wrap: anywhere; }
+.sa-head h2 { flex: 1; }
+.sa-head .sa-back { margin-left: -10px; }
+/* what the human said to the work: hairlines between, a press goes there in the conversation */
+.sent { margin-top: 8px; }
+.sent-list { list-style: none; margin: 0; padding: 0; }
+.sent-list li { display: flex; align-items: flex-start; }
+.sent-list li + li { border-top: 1px solid var(--line); }
+.sent-list button.sent-go { flex: 1; min-width: 0; display: grid; gap: 3px; justify-items: start; margin-left: -8px; padding: 11px 8px; white-space: normal; text-align: left; color: var(--ink); border-radius: var(--r-s); }
+.sent-list button.sent-go:disabled { opacity: .7; cursor: default; }
+.sent-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; white-space: pre-line; overflow-wrap: anywhere; font-size: 14px; line-height: 1.55; }
+.sent-when { display: flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.sent-list .ib.msg-copy { margin: 8px 0 0; }
+.sent-list li:hover .ib.msg-copy { opacity: 1; }
+/* reading far back: the words stay, with the turning ring in the corner */
+button.sent-go[aria-busy=true] { color: var(--ink) !important; }
+button.sent-go[aria-busy=true] > * { visibility: visible; }
+button.sent-go[aria-busy=true]::after { inset: auto 8px 12px auto; margin: 0; }
+.msg.found .text { animation: msg-found 2s ease-out; }
+.msg.found .when { opacity: 1; }
+@keyframes msg-found { 0%, 45% { box-shadow: 0 0 0 2px var(--acc); } to { box-shadow: 0 0 0 2px transparent; } }
 .sa-acts { display: grid; justify-items: start; gap: 2px; margin: 14px 0 0 -8px; }
 .sa-acts button { white-space: normal; text-align: left; }
 @media (prefers-reduced-motion: reduce) { .s-about, .s-about.leaving { animation: none; } }

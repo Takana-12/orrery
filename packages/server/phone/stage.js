@@ -51,7 +51,8 @@ export class Pane {
   /** Do `change` to what is on it; what is being read stays under the eyes, whatever became longer above it. */
   steady(change) {
     if (this.node.scrollTop < 1) return change();
-    const { top, bottom, height } = this.node.getBoundingClientRect();
+    const { top: from, bottom, height } = this.node.getBoundingClientRect();
+    const top = Math.max(from, app?.getBoundingClientRect().top ?? from); // a page begins above what can be seen (deck.css: --over)
     const size = height / this.node.offsetHeight || 1; // it may be on its way between a card and a page
     const marks = [];
     for (const n of this.node.querySelectorAll('.md > *, .step, .did, .ask, .box, .said, header')) {

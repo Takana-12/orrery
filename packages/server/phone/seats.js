@@ -14,17 +14,22 @@ const PULL = 1.2;
 /** Each one further back is this much smaller, down to the third. */
 const LESS = 0.0234;
 
-/** W, H: the screen. top, bottom: between these the cards may stand. */
-export function roomOf({ W, H, top, bottom }) {
-  const k = Math.max(0.3, Math.min(SMALL, (bottom - top) / H));
-  const [w, h] = [W * k, H * k];
+/**
+ * W, H: the screen, as far as it is ours: it begins below the clock of the phone. top, bottom: between these the cards may stand.
+ * over: so far a page goes on above that, behind the clock. A card is the whole of the phone, and grows to the whole of it: its
+ * upper edge, with the round corners, goes out of sight there, and does not come to stand where our part of the screen begins.
+ */
+export function roomOf({ W, H, top, bottom, over = 0 }) {
+  const tall = H + over;
+  const k = Math.max(0.3, Math.min(SMALL, (bottom - top) / tall));
+  const [w, h] = [W * k, tall * k];
   const x = (W - w) / 2;
   const step = W * (1 - PEEK) - x;
   const far = FAR * W;
   const near = x - far - EDGE * W;
   // As fast on the left of the middle as on the right of it: a card that is drawn through does not stumble.
   const bend = (step - PULL * far) / near;
-  return { W, H, k, w, h, x, y: top + (bottom - top - h) / 2, step, left: (d) => near * Math.exp(bend * d) + far * Math.exp(PULL * d) + EDGE * W };
+  return { W, H, over, tall, k, w, h, x, y: top + (bottom - top - h) / 2, step, left: (d) => near * Math.exp(bend * d) + far * Math.exp(PULL * d) + EDGE * W };
 }
 
 const mix = (a, b, p) => a + (b - a) * p;
@@ -41,11 +46,11 @@ export function seat(room, d, p) {
   const back = Math.max(0, -d);
   const k = room.k * (1 - LESS * Math.min(3, back));
   const x = d > 0 ? room.x + room.step * d : room.left(d);
-  const y = room.y + (room.h - room.H * k) / 2;
+  const y = room.y + (room.h - room.tall * k) / 2;
   const there = part(1 - q * 3);
   return {
     x: mix(x, d * (room.W + GAP), q),
-    y: mix(y, 0, q),
+    y: mix(y, -room.over, q),
     k: mix(k, 1, q),
     shade: 0.42 * (1 - Math.exp(-0.74 * back)) * part(1 - q),
     lamp: part(back < 1 ? 1 - 0.4 * back : 0.6 - 0.8 * (back - 1)) * there,

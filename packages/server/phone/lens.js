@@ -1,10 +1,11 @@
 // The magnifier in the overview's bar. Pressed, it grows where it stands into one box to look for work or to ask for new
-// work; the cards behind are only blurred, no other screen comes. Above the box: where it goes (found from the words) and
-// which AI does it. Sent without a place its words name, it asks here, and starts with the place that is tapped; that may be
-// a folder the PC found and that is no workspace yet: it becomes one. When the PC is sure of the folder, work starts there
-// by itself after a moment, unless something is tapped.
+// work; the cards behind are only blurred, no other screen comes. Above the box: where it goes (found from the words). In it,
+// under the words: which AI does it. Sent without a place its words name, it asks here, and starts with the place that is
+// tapped; that may be a folder the PC found and that is no workspace yet: it becomes one. When the PC is sure of the folder,
+// work starts there by itself after a moment, unless something is tapped.
 import { ctx, go, kept, pageHash } from '/context.js';
 import { $, el, fault, fill, icon, iconButton, keepsKeyboard, say, sync } from '/dom.js';
+import { reshape } from '/glass.js';
 import { composer } from '/composer.js';
 import { ask } from '/link.js';
 import { aiFor, offered, OFFERED, validAi, worksLike } from '/new-work.js';
@@ -82,8 +83,17 @@ export function lens({ told, tabs, beside, sent }) {
   }
 
   // ---- sending ----
+  const chip = (name, cls, ...kids) => {
+    const press = () => { panel = panel === name ? null : name; update(); };
+    return el('button', { type: 'button', class: `chip ${cls}`, 'aria-expanded': 'false', onclick: press }, ...kids);
+  };
+  const aiWord = el('b');
+  const gauge = el('span', { class: 'gauge', 'aria-hidden': 'true' });
+  const aiChip = chip('ai', '', aiWord, gauge);
   const c = composer({
     box: BOX,
+    beside: aiChip,
+    wide: () => open,
     placeholder: '頼む・作業を探す',
     onEdit,
     before() {
@@ -217,16 +227,12 @@ export function lens({ told, tabs, beside, sent }) {
   const close = keepsKeyboard(iconButton('x', '閉じる', () => shut(), 'close glass'), c.text);
   const placeWord = el('b');
   const placeNote = el('span', { class: 'small' });
-  const aiWord = el('b');
-  const gauge = el('span', { class: 'gauge', 'aria-hidden': 'true' });
-  const chip = (name, ...kids) => keepsKeyboard(el('button', { type: 'button', class: 'chip glass', 'aria-expanded': 'false', onclick: () => { panel = panel === name ? null : name; update(); } }, ...kids), c.text);
-  const placeChip = chip('place', icon('folder'), placeWord, placeNote);
-  const aiChip = chip('ai', aiWord, gauge);
-  const tools = el('div', { class: 'tools' }, close, placeChip, aiChip);
+  const placeChip = keepsKeyboard(chip('place', 'glass', icon('folder'), placeWord, placeNote), c.text);
+  const tools = el('div', { class: 'tools' }, close, placeChip);
   const button = el('button', { type: 'button', class: 'lens', 'aria-expanded': 'false', onclick: () => grow() });
   c.field.append(button);
   c.field.dataset.end = 'right';
-  const row = el('div', { class: 'row' }, tabs, beside, c.field, c.right);
+  const row = el('div', { class: 'row' }, tabs, beside, c.field);
   const bar = $('bar');
   bar.className = 'bar home';
   fill(bar, ...told, wrong.node, found, question, choices, tools, c.above, row);
@@ -290,8 +296,12 @@ export function lens({ told, tabs, beside, sent }) {
     if (!here) return;
     c.update();
     drawButton();
-    bar.classList.toggle('open', open);
-    bar.classList.toggle('asks', !!where);
+    const look = () => {
+      bar.classList.toggle('open', open);
+      bar.classList.toggle('asks', !!where);
+      c.field.classList.toggle('wide', open);
+    };
+    if (bar.classList.contains('open') !== open || bar.classList.contains('asks') !== !!where) reshape(c.field, look);
     tools.hidden = !open || !!where;
     for (const n of c.above) if (!open) n.hidden = true;
     const works = open && !panel && !where ? worksLike(ctx.home, text()) : [];

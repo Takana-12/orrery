@@ -159,9 +159,34 @@ run(async (ready) => {
 
   // ---- words are kept while moving about; going on with work, with a file ----
   await pages.open(ids.cart);
+  /** Where what is pressed in the box stands, from the lower edge of the screen: it has not moved when that is the same. */
+  const ends = () => js(`['.pages', '.add', '.act'].map((n) => { const r = document.querySelector('#bar ' + n).getBoundingClientRect(); return [r.left, r.right, innerHeight - r.bottom].map(Math.round).join(); })`);
+  /** How much of the width of the screen the box and its words have; and how high the box is. */
+  const room = () => js(`(() => { const [f, t] = ['.field', 'textarea'].map((n) => document.querySelector('#bar ' + n)); const s = getComputedStyle(t); return { box: f.offsetWidth / innerWidth, words: (t.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight)) / innerWidth, high: f.offsetHeight }; })()`);
+  const formed_ = () => until(`!document.querySelector('#bar .field').getAnimations().length`, 'the box has its shape');
+  await formed_();
+  const [line, stood_] = [await room(), await ends()];
+  assert.ok(line.box > 0.93 && line.high === 54, `nothing written: one line, as wide as the screen (${JSON.stringify(line)})`);
+  await tap('#bar textarea');
+  await formed_();
+  const taken = await room();
+  assert.ok(taken.words > 0.84 && taken.high > 80, `taken up, the words have the width of the screen (${JSON.stringify(taken)})`);
+  assert.deepEqual(await ends(), stood_, 'and what is pressed stays where it was');
+  await js(`document.activeElement.blur()`);
+  await until(`document.querySelector('#bar .field').offsetHeight === 54`, 'nothing written, and put down: one line again');
+  // Between its buttons the box is the box, too.
+  await tap('#bar textarea');
+  await formed_();
+  const between = await js(`(() => { const [a, b] = ['.add', '.act'].map((n) => document.querySelector('#bar ' + n).getBoundingClientRect()); return { x: (a.right + b.left) / 2, y: a.top + a.height / 2 }; })()`);
+  await press(between);
+  assert.equal(await js('document.activeElement.tagName'), 'TEXTAREA', 'a press between the buttons leaves the keyboard up');
   await type('#bar textarea', '続きの下書き');
   await shot('writing');
   await js(`document.activeElement.blur()`);
+  await sleep(400);
+  assert.deepEqual([(await room()).high, await ends()], [taken.high, stood_], 'with words in it, it stays as it is');
+  await press(between);
+  await until(`document.activeElement.tagName === 'TEXTAREA'`, 'and there it can be taken up');
   await tap('#bar .pages');
   await until(`!deck.paged && !deck.moving`, 'all pages');
   assert.equal(await onTab(), 'done', 'the kind that was shown');
@@ -294,7 +319,7 @@ run(async (ready) => {
   assert.ok((await wide()) > 330, 'it has grown to the whole width');
   assert.equal(await js(`getComputedStyle(document.querySelector('#deck')).filter`), 'blur(7px)');
   assert.equal(await js(`document.querySelector('#deck').inert`), true);
-  await until(`document.querySelector('.tools .chip:last-child b').textContent === 'Opus 5.6'`, 'the newest model is shown');
+  await until(`document.querySelector('.field .chip b').textContent === 'Opus 5.6'`, 'the newest model is shown');
   await shot('lens-open');
   await fits('the open box');
   // Looking for work.
@@ -326,12 +351,12 @@ run(async (ready) => {
   await js(`document.querySelector('${BOX}').select()`);
   await page.insertText('家計簿の集計を月ごとにして');
   await until(`document.querySelector('.tools .chip b').textContent === '家計簿'`, 'the workspace the words name is chosen');
-  await tap('.tools .chip:last-child');
+  await tap('.field .chip');
   await until(`document.querySelectorAll('.choices .ag-cell').length > 10`, 'models down, efforts across');
   await shot('lens-ai');
   await fits('the choice of models');
   assert.deepEqual(await js(`[...document.querySelectorAll('.choices .ag-name')].map((b) => b.textContent)`), ['既定', 'Fable 5.2', 'Opus 5.6', 'Sonnet 5.6', 'Haiku 5.5'], 'only the newest of each family');
-  const aiSays = (words) => `document.querySelector('.tools .chip:last-child').getAttribute('aria-label') === '${words}'`;
+  const aiSays = (words) => `document.querySelector('.field .chip').getAttribute('aria-label') === '${words}'`;
   const point = (id, effort) => middle(`.ag-row[data-model=${id}] [data-effort=${effort}]`);
   assert.ok(await js(`document.activeElement === document.querySelector('${BOX}')`), 'the keyboard stays');
   // Drawn with the finger: seen on the way, chosen when it is let go, and not at all when it is drawn away.
@@ -350,7 +375,7 @@ run(async (ready) => {
   await until(aiSays('モデル：Fable 5.2、思考量：高'), 'one drag chooses both');
   await until(`document.querySelector('.choices').hidden`, 'settled: the grid goes');
   assert.equal(await opened(), true, 'the box stays');
-  await tap('.tools .chip:last-child');
+  await tap('.field .chip');
   await until(`!document.querySelector('.choices').hidden`, 'the grid again');
   await tap('.ag-row[data-model=sonnet] [data-effort=high]');
   await until(aiSays('モデル：Sonnet 5.6、思考量：高'), 'one press chooses both');
@@ -670,7 +695,7 @@ run(async (ready) => {
   await js(`document.activeElement.select()`);
   await page.insertText('ゲームの音量を直して');
   await sleep(700);
-  await tap('.tools .chip:last-child');
+  await tap('.field .chip');
   await sleep(300);
   await fits('320px new work');
   await shot('small-light-new-work');

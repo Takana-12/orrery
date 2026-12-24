@@ -10,7 +10,9 @@ import { phoneScreen, run, sleep } from './phone-screen.mjs';
 const LONG = Array.from({ length: 14 }, (_, i) => `### ${i + 1}つ目\n\n${'読み進めるための、少し長い段落です。'.repeat(5)}`).join('\n\n');
 const near = (is, wanted, by, what) => assert.ok(Math.abs(is - wanted) <= by, `${what}: ${is}, not ${wanted} (±${by})`);
 const most = (list) => Math.max(...list.map(Math.abs));
-const FULL = { left: 0, top: 0, right: 375, bottom: 740 };
+/** A page: over the whole screen, and so far above it that its round corners are out of sight. */
+const OVER = 66;
+const FULL = { left: 0, top: -OVER, right: 375, bottom: 740 };
 
 run(async (ready) => {
   const t = await phoneScreen();
@@ -227,6 +229,7 @@ run(async (ready) => {
   await flick(grip, 150, 0, 60);
   await until(`deck.front === '${order[here - 1]}'`, 'turned at once');
   assert.ok((await state()).moving, 'still coming');
+  assert.equal(await js(`document.querySelector('#bar .field').offsetWidth`), 355, 'the bar of the next page is all there, for the next push');
   await flick(grip, 150, 0, 60);
   assert.equal((await still('two pushes, one after the other')).front, order[here - 2], 'two pages further');
   assert.equal(await js('location.hash'), `#/w/${order[here - 2]}`);
@@ -288,6 +291,28 @@ run(async (ready) => {
   assert.equal(await over(), true, 'the one to the right of it throws no shadow on it');
   await glassy('a page');
   step('a card that is pressed grows into its page at once');
+
+  // ---- its upper edge goes out of sight under the clock: it does not come to stand there, and vanish at the end ----
+  for (const theme of ['dark', 'light']) {
+    await inTheme(theme);
+    const read = await picture(375, 100);
+    await all();
+    await sleep(300);
+    await js(`${pages.card(one)}.querySelector('.press').click(); new Promise((ok) => requestAnimationFrame(ok))`);
+    const nearly = await js(`(() => { window.ways = document.getAnimations().filter((a) => a.effect.target.closest('.card') && a.effect.getTiming().iterations === 1); for (const a of ways) (a.pause(), (a.currentTime = 330)); return deck.moving; })()`);
+    assert.equal(nearly, true, 'still on its way');
+    const top = await at(one);
+    assert.ok(top.left < 3 && top.top < -OVER + 6 && top.top > -OVER, `all but there (${JSON.stringify(top)})`);
+    const coming = await picture(375, 100);
+    // A corner that stood there would be seen beside the words, where there is only paper.
+    const paper_ = await js(`getComputedStyle(document.body).backgroundColor.match(/\\d+/g).map(Number)`);
+    const line = (p) => most(Array.from({ length: 80 }, (_, y) => most(p.at(6, y).map((v, i) => v - paper_[i]))));
+    assert.deepEqual([line(coming) <= 4, line(read) <= 4], [true, true], `${theme}: no line and no corner is left below the clock (${line(coming)}, ${line(read)})`);
+    await js('for (const a of ways) a.finish(); true');
+    await rest();
+  }
+  await inTheme('dark');
+  step('its upper edge goes out of sight under the clock');
 
   // ---- the bar: up is back to all, sideways is the next one ----
   const bar = await middle('#bar .row');

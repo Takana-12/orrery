@@ -62,6 +62,7 @@ import { Scheduler } from './application/scheduler.ts';
 import { Schedules } from './application/schedules.ts';
 import type { ScheduleInput } from './application/schedules.ts';
 import { Secrets } from './application/secrets.ts';
+import { sentMessages } from './application/sent-messages.ts';
 import { SideChats, isChatId } from './application/side-chats.ts';
 import { Sessions } from './application/sessions.ts';
 import type { CommandAt, StartSessionInput as BaseStartInput } from './application/sessions.ts';
@@ -311,6 +312,7 @@ export class App extends EventEmitter {
   forgetAlias(projectId: string, alias: unknown) { return this.routing.forget(projectId, alias); }
   moveSession(sessionId: string, projectId: string) { return this.placements.move(sessionId, projectId); }
   sendMessage(sessionId: string, text: string, options: { effort?: unknown } = {}) { return this.sessions.send(sessionId, text, options); }
+  sentMessages(sessionId: string) { return sentMessages(this.store, sessionId); }
   cancelDeferred(sessionId: string) { return this.sessions.cancelDeferred(sessionId); }
   interrupt(sessionId: string) { return this.sessions.interrupt(sessionId); }
   stop(sessionId: string) { return this.sessions.stop(sessionId); }

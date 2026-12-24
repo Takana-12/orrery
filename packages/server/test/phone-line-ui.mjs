@@ -72,7 +72,7 @@ run(async (ready) => {
   await pages.open();
   assert.match(await js('location.hash'), /^#\/w\/new-/);
   assert.match(await says(`${NOW}.sheet`), /ブログの見出しを直して[\s\S]*送っています/, 'its page says that it is on its way');
-  const bar = () => js(`[...document.querySelectorAll('#bar .row > *')].filter((n) => n.offsetWidth).map((n) => n.getAttribute('aria-label')?.replace(/（.*/, '') ?? n.className.split(' ')[0])`);
+  const bar = () => js(`[...document.querySelectorAll('#bar .row > :not(.field), #bar .field > *')].filter((n) => n.offsetWidth).map((n) => n.getAttribute('aria-label')?.replace(/（.*/, '') ?? n.className.split(' ')[0])`);
   assert.deepEqual(await bar(), ['一覧'], 'there is nothing to say to it yet, and nothing to stop');
   await shot('on-its-way');
   await free('/p/start');
@@ -311,7 +311,7 @@ run(async (ready) => {
   const codex = await pages.id('在庫の集計');
   await js(`location.hash = '#/w/${codex}'`);
   await rest();
-  assert.equal(await js(`document.querySelector('.cannot').checkVisibility() && document.querySelector('#bar .field').hidden`), true, 'known without its page: Codex is told at the PC');
+  assert.equal(await js(`document.querySelector('.cannot').checkVisibility() && document.querySelector('#bar textarea').hidden && !document.querySelector('#bar .add').checkVisibility()`), true, 'known without its page: Codex is told at the PC');
   await all();
   // Nobody can say where it belongs: that is asked, and what is sent waits here.
   await tap('#bar .lens');

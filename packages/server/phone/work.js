@@ -1,5 +1,5 @@
-// The bar of one page: the way to all pages (left), the box to go on with the work, and stop or put away (right). Pushed up or
-// sideways, it moves the page (deck.js). What is on the page is sheet.js.
+// The bar of one page is one box: the way to all pages (left), the words to go on with the work, and stop or put away (right).
+// Pushed up or sideways, it moves the page (deck.js). What is on the page is sheet.js.
 import { ctx, finish, go, isNew, sentFor, stop, stopped, stopping } from '/context.js';
 import { $, el, fill, iconButton, keepsKeyboard } from '/dom.js';
 import { composer } from '/composer.js';
@@ -19,7 +19,7 @@ export function workScreen(id) {
   down.append(el('i', { class: 'dot' }));
   down.hidden = true;
   const hint = el('div', { class: 'note glass still', hidden: true });
-  const all = iconButton('pages', '一覧', () => go('#/'), 'pages glass');
+  const all = iconButton('pages', '一覧', () => go('#/'), 'pages');
   all.dataset.end = 'left';
   all.append(el('i', { class: 'dot' }));
   const done = async () => {
@@ -32,8 +32,11 @@ export function workScreen(id) {
     finish(s);
     go('#/', 'away');
   };
+  const cannot = el('div', { class: 'cannot small', hidden: true }, 'Codexの作業への指示はPCから');
   const c = composer({
     box: `say:${id}`,
+    left: all,
+    beside: cannot,
     placeholder: '続きを頼む',
     onSend: ({ text, files, items, lost }) => {
       ctx.outbox.add({ items, lost, kind: 'send', path: `/p/work/${id}/send`, body: { text, ...(files.length ? { files } : {}) }, about: id });
@@ -51,10 +54,9 @@ export function workScreen(id) {
     },
   });
   c.field.dataset.end = 'right';
-  const cannot = el('div', { class: 'cannot glass still small', hidden: true }, 'Codexの作業への指示はPCから');
-  const row = el('div', { class: 'row' }, all, c.field, cannot, c.right);
+  const row = el('div', { class: 'row' }, c.field);
   const bar = $('bar');
-  bar.className = 'bar';
+  bar.className = 'bar work';
   fill(bar, down, hint, c.above, row);
   bar.hidden = false;
   deck.handle(row);
@@ -93,8 +95,10 @@ export function workScreen(id) {
       all.setAttribute('aria-label', `一覧（${[`${whole.length}件`, DUE[due]].filter(Boolean).join('、')}）`);
       if (!sheet.busy) stopped(id);
       const toPc = !sheet.gone && (sheet.work ? !sheet.work.canSend : now()?.provider === 'codex');
-      c.field.hidden = made || !!sheet.gone || toPc;
-      cannot.hidden = !toPc;
+      const silent = made || !!sheet.gone;
+      c.text.hidden = c.add.hidden = silent || toPc;
+      cannot.hidden = !toPc || silent;
+      c.field.classList.toggle('bare', silent); // only the way back is left
       c.update();
       hinted();
     },

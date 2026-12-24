@@ -10,6 +10,11 @@ import type { Runtime } from './runtime.ts';
 import type { Secrets } from './secrets.ts';
 import type { Sessions } from './sessions.ts';
 
+/** How a failed check is handed back to the agent; `isFixMessage` tells it from what the human said. */
+const fixMessage = (command: string, exitCode: number | null, outputTail: string): string =>
+  `検証コマンド \`${command}\` が失敗しました（終了コード ${exitCode ?? '不明'}）。原因を直してください。直したら、あなた自身でも同じコマンドで確認してください。\n\n出力の末尾:\n${outputTail}`;
+export const isFixMessage = (text: string): boolean => /^検証コマンド `[\s\S]+?` が失敗しました（終了コード [^）]+）。原因を直してください。/.test(text);
+
 export class Checker {
   /** `${sessionId}:${lifecycleSince}` of turns whose check was already started, so one turn is checked once. */
   private readonly checked = new Set<string>();
@@ -66,7 +71,7 @@ export class Checker {
     if (!validation.ok && now.autoFix && now.fixRounds < MAX_FIX_ROUNDS && core.state.sessions.get(sessionId)?.lifecycle === 'turn_finished') {
       core.fixRequested(t.id);
       await this.sessions
-        .send(sessionId, `検証コマンド \`${command}\` が失敗しました（終了コード ${validation.exitCode ?? '不明'}）。原因を直してください。直したら、あなた自身でも同じコマンドで確認してください。\n\n出力の末尾:\n${validation.outputTail}`)
+        .send(sessionId, fixMessage(command, validation.exitCode, validation.outputTail))
         .catch(() => {});
     }
   }

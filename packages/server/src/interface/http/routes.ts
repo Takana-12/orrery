@@ -77,6 +77,7 @@ export const ROUTES: Route[] = [
     const after = query.get('after');
     return { entries: app.store.readTranscript(params[0]!, 200, { before: before ? Number(before) : undefined, after: after ? Number(after) : undefined }) };
   }),
+  get(`/api/sessions/${ID}/sent`, ({ app, params }) => ({ messages: app.sentMessages(params[0]!) })),
   get('/api/models/(claude|codex)', async ({ app, params }) => ({ models: await app.modelChoices(provider(params[0]), { maxAgeMs: MODELS_MAX_AGE_MS }) })),
   get('/api/app-update', ({ appUpdate }) => (appUpdate ? appUpdate.status() : { mode: 'console' })),
   get('/api/storage', ({ app }) => app.storage()),

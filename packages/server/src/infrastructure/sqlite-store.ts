@@ -270,6 +270,11 @@ export class SqliteStore implements EventStore {
     return (this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM transcript WHERE session_id = ? AND role = 'user'").get(sessionId) as unknown as { seq: number }).seq;
   }
 
+  /** Everything the agent was told in this session, oldest first. */
+  userEntries(sessionId: string): TranscriptEntry[] {
+    return this.db.prepare("SELECT seq, at, role, text FROM transcript WHERE session_id = ? AND role = 'user' ORDER BY seq").all(sessionId) as unknown as TranscriptEntry[];
+  }
+
   /** One entry of the record, if it belongs to this session. */
   transcriptEntry(sessionId: string, seq: number): TranscriptEntry | null {
     return (this.db.prepare('SELECT seq, at, role, text FROM transcript WHERE session_id = ? AND seq = ?').get(sessionId, seq) as unknown as TranscriptEntry | undefined) ?? null;

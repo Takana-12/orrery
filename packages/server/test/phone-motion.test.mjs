@@ -65,7 +65,9 @@ test('past an end it gives less and less; a movement is told only after a few px
 
 /** The screens of phones: with the edges the clock and the lower bar take. */
 const SCREENS = { tall: { W: 393, H: 852, top: 59, low: 28 }, large: { W: 440, H: 956, top: 62, low: 28 }, old: { W: 375, H: 667, top: 20, low: 14 }, small: { W: 320, H: 568, top: 20, low: 14 }, side: { W: 852, H: 393, top: 0, low: 15 } };
-const roomFor = ({ W, H, top, low }) => roomOf({ W, H, top: top + 54, bottom: H - low - 54 - (H > 480 ? 70 : 12) });
+const roomFor = ({ W, H, top, low, over = 0 }) => roomOf({ W, H, top: top + 54, bottom: H - low - 54 - (H > 480 ? 70 : 12), over });
+/** As an app on the Home Screen, a page of ours begins below the clock: its cards are as high as the phone all the same. */
+const BELOW = { W: 393, H: 793, top: 0, low: 28, over: 66 };
 
 test('the cards stand as in the pictures they were measured from', () => {
   const room = roomFor(SCREENS.tall);
@@ -82,7 +84,7 @@ test('the cards stand as in the pictures they were measured from', () => {
 });
 
 test('on every screen the card has room for its name above and the bar below, and nothing jumps on the way', () => {
-  for (const [name, s] of Object.entries(SCREENS)) {
+  for (const [name, s] of Object.entries({ ...SCREENS, below: BELOW })) {
     const room = roomFor(s);
     assert.ok(room.y >= s.top + 50 && room.y + room.h <= s.H - s.low - 54, `${name}: between the names and the bar`);
     assert.ok(room.k >= 0.3 && room.k <= 0.7, `${name}: ${room.k}`);
@@ -106,6 +108,18 @@ test('a card goes with the finger exactly, over the cards, over a page, and on t
   // Pushed up by its bar: the lower edge of the page stays under the finger.
   const low = (p) => seat(room, 0, p).y + H * seat(room, 0, p).k;
   for (const by of [0, 20, 77, 150]) near(low(1) - low(1 - by / reachOf(room)), by, 1e-6, 'the lower edge');
+});
+
+test('grown to a page, a card has its upper edge behind the clock and its lower one at the end of the screen', () => {
+  const room = roomFor(BELOW);
+  const [top, low] = [(p) => seat(room, 0, p).y, (p) => seat(room, 0, p).y + room.tall * seat(room, 0, p).k];
+  assert.deepEqual([top(1), low(1), seat(room, 0, 1).k], [-66, BELOW.H, 1]);
+  near(room.w / room.h, BELOW.W / (BELOW.H + 66), 1e-9, 'the shape of the whole phone');
+  // It goes out of sight on the way, as fast as it comes: not at the very end.
+  const at = Array.from({ length: 101 }, (_, i) => i / 100).find((p) => top(p) <= 0);
+  assert.ok(at > 0.3 && at < 0.7, `out of sight at ${at}`);
+  near(top(1) - top(0.99), top(0.5) - top(0.49), 1e-9, 'and does not come to a stop there');
+  for (const by of [0, 20, 77, 150]) near(low(1) - low(1 - by / reachOf(room)), by, 1e-6, 'the lower edge stays with the finger');
 });
 
 test('told to the browser at few moments, a movement still goes where the spring goes', () => {

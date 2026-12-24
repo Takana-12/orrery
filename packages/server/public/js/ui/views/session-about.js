@@ -10,6 +10,7 @@ import { placeMenu } from '../departures.js';
 import { el, put } from '../dom.js';
 import { icon } from '../icons.js';
 import { go } from '../shell.js';
+import { sentList } from './session-sent.js';
 import { APPROVAL, EFFORT, GUARD, lampFor, PROVIDER, TASK_KIND, waitsForBackground, wordFor } from '../vocabulary.js';
 
 const PR_STATE = { OPEN: 'オープン', MERGED: 'マージ済み', CLOSED: 'クローズ' };
@@ -50,21 +51,49 @@ export function putAway(id) {
 let escape = null;
 document.addEventListener('keydown', (e) => escape?.(e), true);
 
-/** Returns { button, update(model) }: the button that opens it, and what keeps it in step. */
-export function aboutPanel(id, screen) {
+/**
+ * Returns { button, update(model) }: the button that opens it, and what keeps it in step.
+ * `showMessage(seq, still)`: bring one of the human's messages into view in the conversation (`still`: is it still
+ * wanted?); resolves true when it is there.
+ */
+export function aboutPanel(id, screen, showMessage) {
   const facts = el('dl', { class: 's-meta' });
   const acts = el('div', { class: 'sa-acts' });
   const x = el('button', { type: 'button', class: 'quiet ib', title: '閉じる (Esc)', 'aria-label': '閉じる' }, icon('x', 's'));
-  const node = el('aside', { class: 's-about', role: 'dialog', 'aria-label': 'この作業', tabindex: '-1', hidden: true }, el('div', { class: 'sa-head' }, el('h2', {}, 'この作業'), x), facts, acts);
+  const back = el('button', { type: 'button', class: 'quiet ib sa-back', title: '「この作業」に戻る', 'aria-label': '「この作業」に戻る', hidden: true }, icon('back', 's'));
+  const title = el('h2', {}, 'この作業');
+  // The one page behind the panel's first: what the human said to this work. A message found leaves it open behind the
+  // conversation, so the next press of the button comes back to the same place in the list.
+  let wanted = 0;
+  const sent = sentList(id, async (seq) => {
+    const mine = ++wanted;
+    if (await showMessage(seq, () => mine === wanted && shown())) hide();
+  });
+  sent.node.hidden = true;
+  const node = el('aside', { class: 's-about', role: 'dialog', 'aria-label': 'この作業', tabindex: '-1', hidden: true }, el('div', { class: 'sa-head' }, back, title, x), facts, acts, sent.node);
+  const inList = () => !sent.node.hidden;
+  const page = (list) => {
+    wanted++;
+    sent.node.hidden = back.hidden = !list;
+    facts.hidden = acts.hidden = list;
+    title.textContent = list ? '送ったメッセージ' : 'この作業';
+    node.setAttribute('aria-label', title.textContent);
+    node.scrollTop = 0;
+    sig = '';
+    paint();
+  };
   const button = el('button', { type: 'button', class: 'quiet ib about-btn', title: 'この作業の情報と操作', 'aria-label': 'この作業の情報と操作', 'aria-expanded': 'false' }, icon('sliders'));
   screen.append(node);
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   let model = null;
   let sig = '';
+  let fresh = true;
+  let listTop = 0;
   const shown = () => button.getAttribute('aria-expanded') === 'true';
-  const close = () => {
+  const hide = () => {
     if (!shown()) return;
     button.setAttribute('aria-expanded', 'false');
+    listTop = node.scrollTop;
     if (node.contains(document.activeElement)) button.focus();
     node.classList.add('leaving');
     node.inert = true;
@@ -72,17 +101,22 @@ export function aboutPanel(id, screen) {
     if (reduced.matches) done();
     else setTimeout(done, 240);
   };
+  /** Closed by the human: it opens at its first page again. */
+  const close = () => { hide(); fresh = true; };
   const open = () => {
     button.setAttribute('aria-expanded', 'true');
     node.hidden = false;
     node.inert = false;
     node.classList.remove('leaving');
     sig = '';
-    paint();
+    if (fresh) page(false);
+    else { paint(); node.scrollTop = listTop; }
+    fresh = false;
     node.focus({ preventScroll: true });
   };
   button.addEventListener('click', () => (shown() ? close() : open()));
   x.addEventListener('click', close);
+  back.addEventListener('click', () => { page(false); acts.querySelector('.sent-open')?.focus({ preventScroll: true }); });
   escape = (e) => {
     if (!screen.isConnected) return void (escape = null);
     if (e.key !== 'Escape' || !shown() || document.querySelector('.menu, dialog[open]') || document.body.dataset.voice !== undefined) return;
@@ -98,6 +132,8 @@ export function aboutPanel(id, screen) {
   function paint() {
     if (!model || !shown()) return;
     const { s, busy, leftovers } = model;
+    sent.update(s.transcriptRev); // read as the panel opens: its page is there at the press
+    if (inList()) return;
     const res = s.resources;
     // Schedules this work handed over (application/schedules.ts intake), each opening its form.
     const made = (store.state.schedules ?? []).filter((y) => y.source?.sessionId === id).map((y) => ({ id: y.id, name: y.name || 'スクリプト', enabled: y.enabled, lack: missingText(missingOf(y)) }));
@@ -127,6 +163,7 @@ export function aboutPanel(id, screen) {
       line('承認', s.guarded ? el('button', { type: 'button', class: 'chip guard-tag', title: `スマホから指示した作業です。${GUARD[s.guarded].note}。押すと、いつもの承認の任せ方に戻します`, 'aria-label': `${GUARD[s.guarded].word}（押すと解除）`, onclick: () => confirm(`「${GUARD[s.guarded].word}」を解除します。以後の承認は、この作業のもとの任せ方に戻ります。`) && act(id, 'guard/end', {}) }, icon('shield', 's'), GUARD[s.guarded].word) : APPROVAL[s.approvalMode] ?? s.approvalMode),
       line('プロセス', el('span', { title: res ? `${res.scope}（${clock(new Date(res.sampledAt))}計測）` : '' }, !s.live ? 'なし' : res ? `${res.shared ? '共有 ' : ''}${res.processCount}個 ${mb(res.workingSetBytes)}` : '計測待ち')));
     put(acts,
+      el('button', { type: 'button', class: 'quiet sent-open', onclick: () => { page(true); back.focus({ preventScroll: true }); } }, icon('message', 's'), '送ったメッセージ', icon('next', 's')),
       s.movable && !s.archived && !accepted && wide('folder', '別のワークスペースでやり直す', '場所が違ったとき: 止めて、別のワークスペースで同じ依頼をやり直します', (e) => placeMenu(e.currentTarget, async (to) => {
         const r = to !== s.projectId && await moveWork(id, to);
         if (!r) return;

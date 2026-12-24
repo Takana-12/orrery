@@ -1,9 +1,11 @@
-// The box to write in, the same on every screen: files at its left end, what is written, and one button at the right.
-// With something to send the button sends; with nothing it is what the screen gives (stop, done). Files still on their way
-// do not hold the human up: sending is remembered and happens when they have arrived.
+// The box to write in, the same on every screen, and as wide as that. While nothing is written it is one line: files at its left
+// end, one button at its right, the words between. Taken up (`wide`), it gives the words its whole width, over a line with all
+// that is pressed; that stays where it was. With something to send the button sends; with nothing it is what the screen gives
+// (stop, done). Files still on their way do not hold the human up: sending is remembered and happens when they have arrived.
 import { ctx, kept } from '/context.js';
 import { el, fill, icon, iconButton, keepsKeyboard, sync } from '/dom.js';
-import { cursorSeen } from '/stage.js';
+import { reshape } from '/glass.js';
+import { afterPress, cursorSeen, write } from '/stage.js';
 
 /** After the button turned into another one, a tap meant for the one before does nothing. */
 const SETTLE_MS = 500;
@@ -23,12 +25,14 @@ export function sendWaiting() {
  * idle(): { icon, label, act, busy?, cls? } or null, for the button while there is nothing to send.
  * onEdit(text): the words changed.
  * before(): asked when 送る is pressed; false: something has to be settled first, then submit() is called again.
+ * left, beside: what else is pressed in it, at its left end and beside the files.
+ * wide(): whether the words have a line of their own; else that is when they are written, and as long as there are any.
  */
-export function composer({ box, placeholder, onSend, idle = () => null, onEdit = () => {}, before = () => true }) {
+export function composer({ box, placeholder, onSend, idle = () => null, onEdit = () => {}, before = () => true, left = null, beside = null, wide = null }) {
   const text = el('textarea', { rows: 1, placeholder, 'aria-label': placeholder, value: kept.get(box), enterkeyhint: 'enter' });
   const input = el('input', { type: 'file', multiple: true, hidden: true });
   const add = iconButton('plus', '写真やファイルを添付', () => input.click(), 'add');
-  const right = el('button', { type: 'button', class: 'ib act glass' });
+  const right = el('button', { type: 'button', class: 'ib act' });
   const tray = el('div', { class: 'tray', hidden: true });
   const said = el('div', { class: 'note glass still', role: 'status', hidden: true }, '添付が届いたら送ります');
   const waits = () => ctx.later.has(box);
@@ -61,6 +65,10 @@ export function composer({ box, placeholder, onSend, idle = () => null, onEdit =
   };
   input.addEventListener('change', () => { take([...input.files]); input.value = ''; });
   text.addEventListener('input', () => { kept.set(box, text.value); onEdit(text.value); update(); });
+  // Given room when it is taken up, not with the first letter: that would move everything once more. Put down, it is a line again
+  // once the press that did it has done its work.
+  text.addEventListener('focus', () => shape());
+  text.addEventListener('blur', () => afterPress(shape));
   text.addEventListener('paste', (e) => {
     const got = [...(e.clipboardData?.files ?? [])];
     if (!got.length || e.clipboardData.getData('text/plain')) return;
@@ -87,6 +95,14 @@ export function composer({ box, placeholder, onSend, idle = () => null, onEdit =
   new ResizeObserver(() => (long(), cursorSeen(text))).observe(text);
   text.addEventListener('input', long); // once it is as high as it gets, more words do not make it larger
 
+  const field = el('div', { class: 'field glass' }, left, add, input, text, beside, right);
+  // Between what is pressed, the box itself takes the words, too.
+  keepsKeyboard(field, text).addEventListener('click', (e) => e.target === field && !text.hidden && document.activeElement !== text && write(text));
+  const taken = wide ?? (() => document.activeElement === text || !!text.value);
+  function shape() {
+    if (field.classList.contains('wide') !== taken()) reshape(field, () => { field.classList.toggle('wide'); long(); });
+  }
+
   function update() {
     // Sent or put back while another screen was shown.
     if (text.value !== kept.get(box)) (text.value = kept.get(box)), long();
@@ -103,7 +119,7 @@ export function composer({ box, placeholder, onSend, idle = () => null, onEdit =
       role = next;
       right.hidden = !b;
       if (b) {
-        right.className = `ib act glass ${b.cls ?? ''}`;
+        right.className = `ib act ${b.cls ?? ''}`;
         right.setAttribute('aria-label', b.label);
         right.title = b.label;
         right.disabled = !!b.busy;
@@ -111,10 +127,10 @@ export function composer({ box, placeholder, onSend, idle = () => null, onEdit =
       }
     }
     act = b?.act ?? (() => {});
+    if (!wide) shape();
   }
   update();
-  const field = el('div', { class: 'field glass' }, add, input, text);
   /** What was pressed to get here does not press the button that comes to the same place. */
   const calm = () => { roleAt = performance.now(); };
-  return { above: [said, tray], field, right, text, update, filled, submit, waits, calm };
+  return { above: [said, tray], field, add, text, update, filled, submit, waits, calm };
 }

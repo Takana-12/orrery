@@ -42,7 +42,7 @@
 /* the one thing that is to be done is coloured, and flat but for its edge */
 .glass.go { --inner: 0 0 transparent; --rim-top: rgb(255 255 255 / .5); --rim-side: transparent; --rim-low: rgb(255 255 255 / .22); background: var(--acc); color: var(--on-acc); }
 /* what is written in, and what is opened, has an edge of that colour */
-.field:focus-within::before, .chip[aria-expanded=true]::before { padding: 0; background: none; -webkit-mask: none; mask: none; box-shadow: inset 0 0 0 1.5px var(--acc); }
+.field:has(textarea:focus)::before, .chip.glass[aria-expanded=true]::before { padding: 0; background: none; -webkit-mask: none; mask: none; box-shadow: inset 0 0 0 1.5px var(--acc); }
 
 /* It takes its shape where it stands, instead of only becoming visible. */
 .panel:not([hidden]), .choices:not([hidden]), .whither:not([hidden]), .found:not([hidden]) { animation: form .34s cubic-bezier(.2, 1.1, .3, 1); transform-origin: 50% 100%; }

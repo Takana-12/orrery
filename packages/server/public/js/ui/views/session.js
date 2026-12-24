@@ -23,7 +23,7 @@ const toolNode = (e) => {
 function messageNode(e, sessionId) {
   // What the agent wrote can be taken away as it was written (Markdown), with one press next to its time.
   const reply = e.role === 'assistant';
-  return el('div', { class: `msg ${e.role}` }, e.role === 'system' && icon('info', 's'), el('div', {},
+  return el('div', { class: `msg ${e.role}`, 'data-seq': e.role === 'user' ? e.seq : null }, e.role === 'system' && icon('info', 's'), el('div', {},
     reply ? el('div', { class: 'text rich' }, richText(e.text, sessionId)) : el('div', { class: 'text' }, e.text),
     el('div', { class: 'when' }, clock(e.at), reply && copyButton(() => e.text, '返答をMarkdownでコピー', 'msg-copy'))));
 }
@@ -105,7 +105,7 @@ export function sessionView(id) {
       el('div', { class: 's-title' }, name.node, stateEl, acts),
       verdict, err),
     body, foot);
-  const about = aboutPanel(id, screen);
+  const about = aboutPanel(id, screen, showMessage);
   const showSteps = (yes) => {
     stepsShown.set(id, yes);
     headSig = '';
@@ -117,6 +117,7 @@ export function sessionView(id) {
   let lastSeq = 0;
   let rev = -1;
   let loading = false;
+  let ready = null; // the first reading of the record
   const atBottom = () => body.scrollHeight - body.scrollTop - body.clientHeight < 60;
   body.addEventListener('scroll', () => { if (atBottom()) jump.hidden = true; });
 
@@ -150,15 +151,40 @@ export function sessionView(id) {
     } else if (stick) body.scrollTop = body.scrollHeight;
     else jump.hidden = false;
   }
-  earlier.addEventListener('click', async () => {
+  /** One more page of the record before what is shown. True when there was one. One at a time, whoever asks. */
+  let reading = null;
+  const older = () => (reading ??= readOlder().finally(() => { reading = null; }));
+  async function readOlder() {
     const r = await loadTranscript(id, { before: firstSeq });
-    if (r.status !== 200 || !r.body.entries.length) return void (earlier.hidden = true);
+    if (r.status !== 200) return false;
+    if (!r.body.entries.length) { earlier.hidden = true; return false; }
     const h = body.scrollHeight;
     log.prepend(...recordNodes(r.body.entries, id));
     firstSeq = r.body.entries[0].seq;
     earlier.hidden = r.body.entries.length < 200;
     body.scrollTop += body.scrollHeight - h;
-  });
+    return true;
+  }
+  earlier.addEventListener('click', older);
+
+  /** Bring one of the human's messages into view, reading back as far as it stands, and mark it for a moment. */
+  async function showMessage(seq, still) {
+    const find = () => log.querySelector(`.msg.user[data-seq="${seq}"]`);
+    await ready;
+    if (seq > lastSeq) await load(false);
+    while (!find() && still() && firstSeq !== null && seq < firstSeq && await older());
+    if (!still() || !screen.isConnected) return false;
+    const node = find();
+    if (!node) return void store.notice('会話のその場所を読み込めませんでした。もう一度押してください');
+    if (screen.classList.contains('steps-mode')) { stepsShown.set(id, false); headSig = ''; render(); } // the record is behind the steps
+    body.scrollTop += node.getBoundingClientRect().top - body.getBoundingClientRect().top - 24;
+    jump.hidden = atBottom();
+    node.classList.remove('found');
+    void node.offsetWidth; // again, if it is still marked
+    node.classList.add('found');
+    node.addEventListener('animationend', () => node.classList.remove('found'), { once: true });
+    return true;
+  }
 
   if (ui.focusComposer) { ui.focusComposer = false; box.text.focus(); }
   let headSig = '';
@@ -231,7 +257,7 @@ export function sessionView(id) {
         if (stick) body.scrollTop = body.scrollHeight;
         else jump.hidden = false;
       }
-      if (rev < 0) { rev = s.transcriptRev; load(true); }
+      if (rev < 0) { rev = s.transcriptRev; ready = load(true); }
       else if (s.transcriptRev !== rev) { rev = s.transcriptRev; load(false); }
     },
   };

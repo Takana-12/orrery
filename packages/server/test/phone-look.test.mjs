@@ -126,11 +126,19 @@ test('what is pressed is a capsule, a pane has one round corner, a card has that
   const known = ['var(--r-cap)', 'var(--r-pane)', 'var(--r-in)', 'var(--r-card)', 'inherit', '50%', '0', '27px'];
   assert.deepEqual([...new Set(said)].filter((r) => !known.includes(r)), []);
   assert.ok(said.length > 10);
-  // 27px: the box to write in. It is a capsule while it has one line (54px), and keeps that corner with more.
-  assert.match(css, /\.field \{[^}]*border-radius: 27px/);
-  assert.match(css, /\.field textarea \{[^}]*min-height: 54px/);
+  // 27px: the box to write in. It is a capsule while it has one line (54px), and keeps that corner with more. What is pressed in it
+  // has the middle of its own corner in the same place.
+  assert.match(css, /\.field \{[^}]*min-height: 54px[^}]*border-radius: 27px/);
+  const [, high, off] = css.match(/\.field > :is\(\.ib, \.chip\) \{[^}]*min-height: (\d+)px; margin: (\d+)px/).map(Number);
+  assert.deepEqual([high + 2 * off, high / 2 + off], [54, 27]);
   assert.deepEqual([...new Set([...css.matchAll(/(--r-[\w]+):/g)].map((m) => m[1]))].sort(), ['--r-cap', '--r-card', '--r-in', '--r-pane']);
   assert.match(css, /--r-in: calc\(var\(--r-pane\) - \d+px\)/, 'what stands in a corner follows it');
+});
+
+test('a page goes on above the screen as far as its corners are round, so that they are out of sight when it is read', () => {
+  const rounds = [...css.matchAll(/--r-card: (\d+)px/g)].map((m) => Number(m[1]));
+  const [, over] = css.match(/--over: (\d+)px/);
+  assert.ok(rounds.length === 2 && rounds.every((r) => r <= Number(over)), `${rounds} round, ${over} above`);
 });
 
 test('glass is what is pressed, never what is read, and can be done without', () => {

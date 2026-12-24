@@ -1,7 +1,7 @@
 /* All pages, laid on each other (deck.js places them; here is what they look like). Behind them is the sky that is the way into
    everything at the PC, too: darkest above, and light at the horizon, where the bar is. It is lighter than a page, so that each
    page stands out from it. The sun is there when no work stands in front of it. */
-:root { --r-card: 54px; --edge: rgb(255 255 255 / .1); --zenith: #1e2643; --on-sky: #b4bace; }
+:root { --r-card: 54px; --over: 66px; --edge: rgb(255 255 255 / .1); --zenith: #1e2643; --on-sky: #b4bace; }
 #sky { position: absolute; inset: 0; overflow: hidden; background: linear-gradient(var(--zenith), #28324f 44%, #343e5e 76%, #444863 92%, #504c60); }
 .paged #sky { visibility: hidden; }
 /* Behind its clock the phone paints the colour the page had when it was started, whatever is shown now: the sky begins in that
@@ -15,7 +15,11 @@
 
 #deck { position: absolute; inset: 0 0 auto; height: var(--full, 100%); overflow: clip; isolation: isolate; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; transition: filter .24s ease-out, opacity .24s ease-out; }
 .card { position: absolute; inset: 0; pointer-events: none; }
-.body { position: absolute; inset: 0; transform-origin: 0 0; will-change: transform; }
+/* A page is as high as the phone, with what lies behind its clock (--over): our part of the screen begins below that. Grown to the
+   whole of it, its upper corners are out of sight, as they are on the phone itself. Not less than they are round (66px), wherever
+   the phone says that the clock ends. */
+.body { position: absolute; inset: 0 0 auto; height: calc(100% + var(--over)); transform-origin: 0 0; will-change: transform; }
+.face { --behind: var(--over); }
 /* The round corners are those of the phone, smaller by as much as the page is. */
 .face { position: absolute; inset: 0; overflow: hidden; border-radius: var(--r-card); background: var(--bg); box-shadow: 0 0 0 1.5px var(--edge), 0 30px 76px rgb(4 6 16 / .5), 0 6px 18px rgb(4 6 16 / .32); }
 @supports (corner-shape: squircle) { .face { corner-shape: squircle; --r-card: 66px; } }
@@ -38,7 +42,7 @@
 .now .sheet :is(.ask, .stands) { opacity: 1; }
 
 /* a page that is read: the card, over the whole of what can be seen */
-.now .body { height: 100cqh; inset: 0 0 auto; }
+.now .body { height: calc(100cqh + var(--over)); }
 .now .press { display: none; }
 .now .pane { pointer-events: auto; user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
 .paged .now .face { border-radius: 0; box-shadow: none; }

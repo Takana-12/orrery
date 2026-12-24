@@ -72,7 +72,7 @@ export class Card {
     const q = seat(room, d, p);
     const show = this.show.at(t) * (this.sinks ? part((d + this.sinks) / Math.max(0.7, this.sinks - 1)) : 1);
     const k = q.k * (0.9 + 0.1 * show);
-    const at = `translate3d(${(q.x + (room.W * (q.k - k)) / 2).toFixed(2)}px, ${(q.y + (room.H * (q.k - k)) / 2 + this.lift.at(t)).toFixed(2)}px, 0px)`;
+    const at = `translate3d(${(q.x + (room.W * (q.k - k)) / 2).toFixed(2)}px, ${(q.y + (room.tall * (q.k - k)) / 2 + this.lift.at(t)).toFixed(2)}px, 0px)`;
     return [
       `${at} scale(${k.toFixed(5)})`, show.toFixed(3), q.shade.toFixed(3),
       at, (q.lamp * show).toFixed(3), (q.name * show).toFixed(3),

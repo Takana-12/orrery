@@ -138,8 +138,11 @@ function place(t = 0) {
   }
 }
 
-/** What goes up past its place goes out of sight under the clock: softly, as a page does that is read (glass.css: .edge). */
-const lifted = () => root.classList.toggle('lifted', [...cards.values()].some((c) => c.lift.x < 0 || c.lift.to < 0));
+/**
+ * What goes up past its place goes out of sight under the clock: softly, as a page does that is read (glass.css: .edge). So does
+ * the upper edge of a card that becomes a page. When that has come to rest (`paged`) it is read.
+ */
+const lifted = () => root.classList.toggle('lifted', (P.to > 0 && !root.classList.contains('paged')) || [...cards.values()].some((c) => c.lift.x < 0 || c.lift.to < 0));
 
 const passed = () => (!run ? 0 : run.ways ? Math.min(run.length, (run.ways[0].currentTime ?? 0) / 1000) : (performance.now() - run.began) / 1000);
 /** Everything stops where it is, and knows how fast it was. Whoever stops it lets it go on (`play`), also when it was nearly there: it has to come to rest. */
@@ -222,11 +225,11 @@ function rest() {
   clearTimeout(nearly);
   for (const x of spots()) x.on(Infinity);
   sweep();
-  lifted();
   among();
   place();
   root.classList.remove('moving');
   root.classList.toggle('paged', paged);
+  lifted();
   for (const c of row) if (c.sheet || !paged) dress(c);
   if (unlaid.size) layLater();
   if (later) {
@@ -418,6 +421,7 @@ function take(f, how, e) {
   Object.assign(f, { s: S.x, p: P.x, lift: f.card?.lift.x ?? 0, first: f.on === 'bar' ? row.indexOf(front) : Math.round(S.x) });
   root.classList.add('moving');
   root.classList.remove('paged');
+  lifted();
   if (spots().some((x) => x.run)) play();
 }
 function follow(f, dx, dy) {
@@ -575,7 +579,7 @@ function pinches() {
 // ---- for whoever shows them -----------------------------------------------------------------------------------
 
 export const deck = {
-  /** `node`: where they lie. `edges`: a node whose paddings say what the edges of the screen take. */
+  /** `node`: where they lie. `edges`: its paddings say what the edges of the screen take, its height how far a page goes on above it. */
   start(node, edges, given) {
     [box, probe] = [node, edges];
     hooks = { ...hooks, ...given };
@@ -614,11 +618,11 @@ export const deck = {
     const [W, H] = [box.clientWidth, full()];
     if (!W || !H) return;
     const s = getComputedStyle(probe);
-    const [top, low] = [parseFloat(s.paddingTop) || 0, parseFloat(s.paddingBottom) || 0];
-    const names = 54 + (root.classList.contains('lined') ? 44 : 0);
+    const [top, low, over] = [s.paddingTop, s.paddingBottom, s.height].map((x) => parseFloat(x) || 0);
+    const names = (H > 480 ? 62 : 54) + (root.classList.contains('lined') ? 44 : 0);
     const on = !finger && (!!run || going);
     halt();
-    room = roomOf({ W, H, top: top + names, bottom: H - low - 54 - (H > 480 ? 70 : 12) });
+    room = roomOf({ W, H, top: top + names, bottom: H - low - 54 - (H > 480 ? 70 : 12), over });
     box.style.setProperty('--card-w', `${Math.round(room.w)}px`);
     for (const c of cards.values()) {
       c.far = null; // those out of sight have to be placed anew, too

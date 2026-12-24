@@ -37,24 +37,43 @@ function between(left, right) {
 }
 const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const EASE = 'cubic-bezier(.22, .9, .24, 1)';
+const shaping = new WeakMap(); // what is taking its shape -> its animation
+/**
+ * `change` makes this glass higher or lower: it grows into that from the height it has, and its lower edge stays where it is. For
+ * all that lies around it, it has its new height at once: that is laid out one time, not with every picture.
+ */
+export function reshape(node, change) {
+  const from = node.offsetHeight;
+  change();
+  shaping.get(node)?.cancel();
+  const to = node.offsetHeight;
+  if (!from || !to || Math.abs(from - to) < 2 || still()) return;
+  shaping.set(node, node.animate([{ height: `${from}px`, marginTop: `${to - from}px` }, { height: `${to}px`, marginTop: '0px' }], { duration: 300, easing: EASE }));
+  // The words stand in their new place at once, and come into sight when there is glass under them.
+  if (to > from) for (const n of node.querySelectorAll('textarea')) n.animate([{ opacity: 0 }, { opacity: 0, offset: 0.2 }, { opacity: 1 }], { duration: 260, easing: 'ease-out' });
+}
 /**
  * Another screen's bar is about to take the place of this one: answers what is to be called when it stands there. Its left end
- * grows out of the left end that was there (data-end=left), and what stands at its right out of all that stood there.
+ * grows out of the left end that was there (data-end=left), and what stands at its right out of all that stood there. The box of
+ * a page is both (data-end=right, with the left end in it): it grows out of the left end over all of the row.
  */
 export function morph(bar) {
   const of = (n) => (n?.offsetParent ? n.getBoundingClientRect() : null);
   const ends = () => ({ left: bar.querySelector('[data-end=left]'), right: bar.querySelector('[data-end=right]') });
   const was = ends();
   const [l, r, row] = [of(was.left), of(was.right), of(bar.querySelector('.row'))];
+  const box = was.right?.contains(was.left) ? was.right.offsetWidth : 0; // as it lies there: under a finger it looks a little larger
   return () => {
     if (!l || !r || !row || still() || root.classList.contains('typing')) return;
     const now = ends();
     const [l2, r2] = [of(now.left), of(now.right)];
     if (!l2 || !r2) return;
+    // From one page to the next it is the same bar: nothing of it moves.
+    if (box && Math.abs(box - now.right.offsetWidth) < 2) return;
     // First all of it is measured, then all of it is moved.
-    const grown = [[now.left, l.width, l2.width]];
+    const grown = [now.right.contains(now.left) ? [now.right, box || l.width, r2.width] : [now.left, Math.max(l.width, l2.height), l2.width]]; // never narrower than round
     // As wide as what was there, as far as what stands between the two leaves room for it.
-    if (r2.width < 80) grown.push([now.right, Math.min(row.right - r.left, r2.right - l2.left - l.width - between(now.left, now.right)), r2.width]);
+    if (r2.width < 80 && !now.right.contains(now.left)) grown.push([now.right, Math.min(row.right - r.left, r2.right - l2.left - l.width - between(now.left, now.right)), r2.width]);
     const words = [...now.right.querySelectorAll('textarea')].map((n) => [n, `${n.offsetHeight}px`]);
     const kids = [now.left, now.right].flatMap((n) => [...n.children]).map((n) => [n, getComputedStyle(n).opacity]);
     for (const [n, from, to] of grown) {

@@ -6,6 +6,8 @@ import type { Runtime } from './runtime.ts';
 
 interface QueuedRun {
   sessionId: string;
+  /** What it is to do, in the human's words. */
+  text: string | null;
   run: () => Promise<void>;
 }
 
@@ -49,8 +51,13 @@ export class Scheduler {
     return new Map(this.queue.map((q, i) => [q.sessionId, i + 1]));
   }
 
-  enqueue(sessionId: string, run: () => Promise<void>): void {
-    this.queue.push({ sessionId, run });
+  /** The instruction a waiting session will be given (no agent has it yet, so it is in no transcript). */
+  textOf(sessionId: string): string | null {
+    return this.queue.find((q) => q.sessionId === sessionId)?.text ?? null;
+  }
+
+  enqueue(sessionId: string, run: () => Promise<void>, text: string | null = null): void {
+    this.queue.push({ sessionId, text, run });
     this.rt.core.sessionUpdate(sessionId, { lifecycle: 'queued', error: null });
     this.pump();
   }

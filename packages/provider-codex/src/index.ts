@@ -6,6 +6,7 @@ import type { ApprovalDecision, AuthStatus, FileChange, MessageOptions, ModelCho
 import { JsonRpcStdio, NoAnswer } from './jsonrpc.ts';
 import type { RpcMessage } from './jsonrpc.ts';
 import { currentCodex, findCodex } from './find-codex.ts';
+import { CheckupReader } from '../../provider-shared/src/checkup.ts';
 import { PreferenceReader } from '../../provider-shared/src/preferences.ts';
 import { PlaceGuesser } from '../../provider-shared/src/place-plan.ts';
 import { VoicePlanner } from '../../provider-shared/src/voice-plan.ts';
@@ -57,6 +58,12 @@ export class CodexAdapter implements ProviderAdapter {
   private readonly preferenceHelper = new CodexPreferenceHelper(() => this.ensureStarted());
   private readonly preferences = new PreferenceReader(this.preferenceHelper.ask);
 
+  private readonly checkup = new CheckupReader(this.preferenceHelper.ask);
+  /** こだわり診断 (same prompt and validation on either provider; the makers' pages are read by Claude's helper). */
+  diagnosePreferences(...args: Parameters<CheckupReader['diagnose']>) {
+    return this.checkup.diagnose(...args);
+  }
+
   private readonly voicePlanner = new VoicePlanner(this.preferenceHelper.ask);
   private readonly placeGuesser = new PlaceGuesser(this.preferenceHelper.ask);
   private readonly summarizer = new ScheduleSummarizer(this.preferenceHelper.ask);
@@ -69,6 +76,11 @@ export class CodexAdapter implements ProviderAdapter {
   /** Which workspace a request may be about, when its words do not say (same prompt on either provider). */
   guessPlace(...args: Parameters<PlaceGuesser['guess']>) {
     return this.placeGuesser.guess(...args);
+  }
+
+  /** Which folder, not yet a workspace, a request may be about (same prompt on either provider). */
+  findFolder(...args: Parameters<PlaceGuesser['findFolder']>) {
+    return this.placeGuesser.findFolder(...args);
   }
 
   /** Voice input: what was said, split into pieces of work (same prompt and validation on either provider). */
@@ -265,6 +277,7 @@ export class CodexAdapter implements ProviderAdapter {
       const roots = Array.isArray(ww.writable_roots) ? (ww.writable_roots as string[]) : [];
       config.sandbox_workspace_write = { ...ww, writable_roots: [...roots, ...req.extraDirs] };
     }
+    if (req.tools) config.mcp_servers = { ...((config.mcp_servers as object | undefined) ?? {}), [req.tools.name]: { url: req.tools.url, http_headers: req.tools.headers } };
     if (Object.keys(config).length) common.config = config;
     if (req.model) common.model = req.model;
     const started = req.resumeProviderSessionId

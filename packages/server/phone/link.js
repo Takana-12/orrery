@@ -10,7 +10,9 @@ export async function ask(path, body) {
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), 30_000);
   try {
-    const r = await fetch(path, { method: body === undefined ? 'GET' : 'POST', headers: HEADERS, body: body === undefined ? undefined : JSON.stringify(body), signal: stop.signal, cache: 'no-store' });
+    // A piece of a file goes as it is, anything else as JSON.
+    const piece = body instanceof Blob;
+    const r = await fetch(path, { method: body === undefined ? 'GET' : 'POST', headers: piece ? { ...HEADERS, 'content-type': 'application/octet-stream' } : HEADERS, body: body === undefined ? undefined : piece ? body : JSON.stringify(body), signal: stop.signal, cache: 'no-store' });
     if (!/json/.test(r.headers.get('content-type') ?? '')) return { status: 0, body: {} };
     return { status: r.status, body: await r.json() };
   } catch {

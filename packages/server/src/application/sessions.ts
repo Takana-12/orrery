@@ -1,12 +1,13 @@
 // Session use cases: everything the human can do to a piece of work (start it, talk to it, stop it, put it away,
 // call it done). Policy lives in the core; this service adds what needs the outside world (agents, folders, queue).
 import { randomBytes } from 'node:crypto';
-import { existsSync, statSync } from 'node:fs';
-import { basename, isAbsolute, resolve } from 'node:path';
+import { statSync } from 'node:fs';
+import { isAbsolute, resolve } from 'node:path';
 import { APPROVAL_MODES, cleanAliases, composeFirstMessage, foldName, namesOf, type ApprovalMode, type AttentionAnswer, type GuardLevel, type ProviderId, type Settings } from '#core';
 import type { WorktreeInfo } from '../infrastructure/worktree.ts';
 import { runCommand } from '../infrastructure/shell.ts';
 import { chooseCommandDir, insideRoots, labelOf, lead, trimLead, type DirChoice, type DirOption } from './command-dir.ts';
+import type { AgentTools } from './agent-tools.ts';
 import type { Assistant, CommandReading } from './assistant.ts';
 import { HttpError } from './errors.ts';
 import type { Guard } from './guard.ts';
@@ -78,6 +79,8 @@ export interface SessionDeps {
   guard?: Guard;
   /** Instructions accepted but not yet with the agent, so a restart can say which were never sent. */
   held?: Held;
+  /** What the agents can do in Orrery itself. */
+  tools?: Pick<AgentTools, 'serverFor'>;
 }
 
 export class Sessions {
@@ -93,12 +96,6 @@ export class Sessions {
   constructor(rt: Runtime, deps: SessionDeps) {
     this.rt = rt;
     this.d = deps;
-  }
-
-  addProject(path: string, name?: string): string {
-    const root = resolve(path);
-    if (!existsSync(root) || !statSync(root).isDirectory()) throw new HttpError(400, `フォルダが見つかりません: ${root}`);
-    return this.rt.core.addProject(name?.trim() || basename(root), root);
   }
 
   renameProject(projectId: string, name: string): string {
@@ -191,7 +188,7 @@ export class Sessions {
     const preferences = knowledge.preferencesFor(input.projectId, input.prompt);
     knowledge.heard(s.id, input.prompt);
     const also = this.alsoIn(s);
-    const base = { sessionId: s.id, cwd: s.cwd, readDirs: [attachmentsDir], extraDirs: also.map((p) => p.rootPath), model: s.requestedModel, effort: s.effort, approvalMode: s.approvalMode, guarded: this.guardedOf(s.id), planMode: input.planMode, codex: input.codex, claude: input.claude };
+    const base = { sessionId: s.id, cwd: s.cwd, readDirs: [attachmentsDir], extraDirs: also.map((p) => p.rootPath), model: s.requestedModel, effort: s.effort, approvalMode: s.approvalMode, guarded: this.guardedOf(s.id), tools: this.d.tools?.serverFor(s.id), planMode: input.planMode, codex: input.codex, claude: input.claude };
     const made = wt;
     const ready = made ? workspaces.materialize(made, root) : Promise.resolve();
     ready.catch(() => {});
@@ -217,7 +214,7 @@ export class Sessions {
       if (brief) said.push('スケジュール（定期実行するスクリプト）の作り方');
       if (said.length) journal.write(s.id, 'system', `${said.join('と')}を先頭に付けて送りました。${k.dropped ? `${k.dropped} セクションは、添付上限の5,000字まで送りました（保存した全文は残っています）。` : ''}`);
       await rt.adapters[s.provider].startSession({ ...base, prompt: composeFirstMessage(preamble, input.prompt), shownPrompt: preamble ? input.prompt : undefined, env: this.envOf(s) });
-    });
+    }, input.prompt);
     return s.id;
   }
 
@@ -241,6 +238,11 @@ export class Sessions {
 
   hasDeferred(sessionId: string): boolean {
     return this.deferred.has(sessionId);
+  }
+
+  /** The instruction that waits for a free slot. */
+  queuedOf(sessionId: string): string | null {
+    return this.d.scheduler.textOf(sessionId);
   }
 
   deferredOf(sessionId: string): string | null {
@@ -337,13 +339,13 @@ export class Sessions {
       }
       try {
         await this.d.workspaces.reopen(sessionId);
-        await adapter.startSession({ sessionId, cwd: s.cwd, prompt: text, readDirs: [this.d.attachmentsDir], extraDirs: this.alsoIn(s).map((p) => p.rootPath), resumeProviderSessionId: s.providerSessionId, model: s.model ?? s.requestedModel, effort, approvalMode: s.approvalMode, guarded: this.guardedOf(sessionId), env: this.envOf(s) });
+        await adapter.startSession({ sessionId, cwd: s.cwd, prompt: text, readDirs: [this.d.attachmentsDir], extraDirs: this.alsoIn(s).map((p) => p.rootPath), resumeProviderSessionId: s.providerSessionId, model: s.model ?? s.requestedModel, effort, approvalMode: s.approvalMode, guarded: this.guardedOf(sessionId), tools: this.d.tools?.serverFor(sessionId), env: this.envOf(s) });
         effortApplied();
       } catch (e) {
         if (s.effort === effort && !this.deferred.has(sessionId)) rt.core.sessionUpdate(sessionId, { effort: previousEffort });
         rt.core.sessionUpdate(sessionId, { lifecycle: 'error', resumability: 'unrecoverable', error: `再開に失敗: ${this.d.secrets.redact(message(e))}` });
       }
-    });
+    }, automatic ? null : text);
     return { resumed: !live, queued: rt.core.state.sessions.get(sessionId)?.lifecycle === 'queued' };
   }
 

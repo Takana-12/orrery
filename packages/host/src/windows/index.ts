@@ -5,6 +5,7 @@ import { freemem, homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import type { Host } from '../types.ts';
 import { WinJob } from './winjob.ts';
+import { fixedDisks } from './disks.ts';
 import { protect, unprotect } from './dpapi.ts';
 
 /** `start` treats & as a command separator, so it is escaped. */
@@ -56,6 +57,13 @@ export const host: Host = {
   },
   freeMemoryBytes: () => freemem(),
   defaultDataDir: () => join(process.env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'), 'AgentControlRoom'),
+  workRoots() {
+    const system = ['Windows', 'Users', 'Program Files', 'Program Files (x86)', 'ProgramData', 'PerfLogs', 'Recovery', 'System Volume Information', 'Drivers', 'Intel', 'AMD', 'NVIDIA', 'adobeTemp', 'msys64', 'msys32', 'cygwin64', 'MinGW', 'XboxGames'];
+    return [
+      { path: homedir(), skip: ['AppData', 'Favorites', 'Links', 'Searches', 'Contacts', 'Saved Games', '3D Objects', 'Music', 'scoop'] },
+      ...fixedDisks().map((path) => ({ path, skip: system })),
+    ];
+  },
   openExternal: (url) => void start(url.replace(/&/g, '^&')).unref(),
   // Explorer, not `start`: no cmd in between to read & or ^ in the path. A path cannot hold ", so quoting it is enough.
   openPath(path, reveal) {

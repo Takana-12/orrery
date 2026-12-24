@@ -29,13 +29,19 @@ export class Outbox {
     }
   }
 
-  /** Written down before anything is sent. `about`: what it belongs to (a work or a request), so its screen can show it. */
-  add({ kind, path, body, about = null }) {
-    const e = { id: this.newId(), kind, path, body, about, at: this.now(), state: 'sending', error: null, fresh: false };
+  /**
+   * Written down before anything is sent.
+   *   about  what it belongs to (a work or a request), so its screen can show it
+   *   items  the files in `body` with their names, to put them back should it be refused
+   *   lost   why it cannot go as it was meant: it waits for the human, as if the PC had refused it
+   */
+  add({ kind, path, body, about = null, items = [], lost = null }) {
+    const e = { items, id: this.newId(), kind, path, body, about, at: this.now(), state: 'sending', error: null, fresh: false };
+    if (lost) Object.assign(e, { lost: true, state: 'refused', error: lost });
     this.entries.push(e);
     this.save();
     this.onChange();
-    void this.pass(e);
+    if (!lost) void this.pass(e);
     return e;
   }
 

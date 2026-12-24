@@ -1,13 +1,13 @@
-// What a phone that was let in can do: each instruction once, always in 厳格モード, and only the few things meant for it.
+// What a phone that was let in can do: each instruction once, under the rules chosen at the PC, and only the few things meant for it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { changesIn } from '../src/infrastructure/changes.ts';
+import { snippetOf } from '../src/application/phone.ts';
 import { readSelf, readServed } from '../src/infrastructure/tailscale.ts';
 import { phoneWorld } from './phone-world.ts';
+import { Uploads } from '../src/application/uploads.ts';
 import type { PhoneWorld } from './phone-world.ts';
 
 const settle = async (ok: () => boolean) => {
@@ -61,24 +61,26 @@ test('an instruction that was begun when Orrery died is reported as unknown, not
   assert.equal(w.sent.length, 0);
 }));
 
-test('work started from the phone is guarded before its agent starts, whatever the workspace says', () => world(async (w, post, project) => {
+test('work started from the phone runs under the agent\'s review like any other, and nothing else in the request counts', () => world(async (w, post, project) => {
   w.app.setProjectOptions(project, { approvalMode: 'auto' });
   const r = await post('/p/start', { id: uuid(), projectId: project, text: 'x', guarded: false, approvalMode: 'auto', provider: 'codex', claude: { hooks: {} } });
   await settle(() => w.started.length === 1);
-  assert.equal(w.started[0]!.guarded!(), 'risky');
-  assert.equal(w.started[0]!.approvalMode, 'auto', "the agent's review stands");
+  assert.equal(w.started[0]!.guarded!(), null, 'pushing, deleting and sending are left to the review, too');
+  assert.equal(w.started[0]!.approvalMode, 'auto');
   assert.equal((w.started[0] as { claude?: unknown }).claude, undefined, 'nothing else in the request is passed on');
   assert.equal(w.app.core.state.sessions.get(r.body.sessionId)!.provider, 'claude');
 }));
 
-test('work begun at the PC becomes guarded with the first instruction from the phone, also one that has to wait', () => world(async (w, post, project) => {
+test('in 厳格モード work begun at the PC becomes guarded with the first instruction from the phone, also one that has to wait', () => world(async (w, post, project) => {
   const id = finished(w, project);
   const guarded = () => w.app.snapshot().sessions.find((s) => s.id === id)!.guarded;
-  assert.equal(guarded(), null);
+  await post(`/p/work/${id}/send`, { id: uuid(), text: 'まずこれ' });
+  assert.equal(guarded(), null, 'usually an instruction changes nothing about it');
+  w.app.remote.setStrict(true);
   w.app.core.sessionUpdate(id, { lifecycle: 'running' });
   const r = await post(`/p/work/${id}/send`, { id: uuid(), text: 'あとでこれも' });
   assert.equal(r.body.deferred, true);
-  assert.equal(guarded(), 'risky');
+  assert.equal(guarded(), 'strict');
   w.app.endGuard(id);
   assert.equal(guarded(), null, 'the human at the PC can end it');
 }));
@@ -90,7 +92,7 @@ test('厳格モード is chosen at the PC, holds for what comes after, and is ne
   w.app.remote.setStrict(true);
   assert.equal(w.app.phone.home().strict, true);
   const strict = await start();
-  assert.deepEqual([levelOf(usual), levelOf(strict)], ['risky', 'strict']);
+  assert.deepEqual([levelOf(usual), levelOf(strict)], [null, 'strict']);
   await post(`/p/work/${usual}/send`, { id: uuid(), text: 'y' });
   assert.equal(levelOf(usual), 'strict');
   w.app.remote.setStrict(false);
@@ -99,24 +101,27 @@ test('厳格モード is chosen at the PC, holds for what comes after, and is ne
   assert.ok([403, 404].includes((await post('/p/remote/strict', { on: false })).status));
 }));
 
-test('a database from before the two levels: what it had stays 厳格モード', async () => {
+for (const [what, sql, kept] of [
+  ['from the first version: what it had stays 厳格モード', 'DROP TABLE guarded_sessions; CREATE TABLE guarded_sessions (session_id TEXT PRIMARY KEY)', 'strict'],
+  ['with the lighter level of v0.17: such work follows its own setting now', "DROP TABLE guarded_sessions; CREATE TABLE guarded_sessions (session_id TEXT PRIMARY KEY, level TEXT NOT NULL DEFAULT 'risky')", null],
+] as const) test(`a database ${what}`, async () => {
   const first = await phoneWorld();
   const id = finished(first, first.app.addProject(first.home, 'x'));
   await first.end(true);
   const { DatabaseSync } = await import('node:sqlite');
   const db = new DatabaseSync(join(first.home, 'db.sqlite'));
-  db.exec('DROP TABLE guarded_sessions; CREATE TABLE guarded_sessions (session_id TEXT PRIMARY KEY)');
-  db.prepare('INSERT INTO guarded_sessions VALUES (?)').run(id);
+  db.exec(sql);
+  db.prepare('INSERT INTO guarded_sessions (session_id) VALUES (?)').run(id);
   db.close();
   const second = await phoneWorld({ home: first.home });
   try {
-    assert.equal(second.app.snapshot().sessions.find((s) => s.id === id)!.guarded, 'strict');
+    assert.equal(second.app.snapshot().sessions.find((s) => s.id === id)!.guarded, kept);
   } finally {
     await second.end();
   }
 });
 
-test('done over in another workspace, work steered from the phone stays guarded from its first call', () => world(async (w, post, project) => {
+test('done over in another workspace, work that is in 厳格モード stays guarded from its first call', () => world(async (w, post, project) => {
   const dir = mkdtempSync(join(tmpdir(), 'orrery-phone-b-'));
   try {
     const other = w.app.addProject(dir, 'y');
@@ -125,12 +130,13 @@ test('done over in another workspace, work steered from the phone stays guarded 
     const plain = await w.app.moveSession(id, other);
     await settle(() => w.started.length === 2);
     assert.equal(w.started[1]!.guarded!(), null, 'never touched from the phone: its usual setting');
+    w.app.remote.setStrict(true);
     await post(`/p/work/${plain.sessionId}/send`, { id: uuid(), text: '続けて' });
-    assert.equal(w.started[1]!.guarded!(), 'risky');
+    assert.equal(w.started[1]!.guarded!(), 'strict');
     const r = await w.app.moveSession(plain.sessionId, project);
     await settle(() => w.started.length === 3);
     assert.equal(w.started[2]!.sessionId, r.sessionId);
-    assert.equal(w.started[2]!.guarded!(), 'risky');
+    assert.equal(w.started[2]!.guarded!(), 'strict');
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
@@ -237,35 +243,6 @@ test('what phones asked for is on record at the PC, without the words', () => wo
   assert.ok(!JSON.stringify(log).includes('ひみつ'));
 }));
 
-test('changes: edited, new, deleted and binary files, secrets taken out, nothing written', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'orrery-changes-'));
-  const git = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.autocrlf=false', ...a], { cwd: dir, encoding: 'utf8' });
-  try {
-    assert.equal(await changesIn(dir), null, 'not a git folder');
-    git('init', '-q');
-    writeFileSync(join(dir, 'a b.txt'), 'one\ntwo\n');
-    writeFileSync(join(dir, '消す.txt'), 'bye\n');
-    writeFileSync(join(dir, '--- x'), 'x\n');
-    git('add', '-A');
-    git('commit', '-qm', 'x');
-    const base = git('rev-parse', 'HEAD').trim();
-    writeFileSync(join(dir, 'a b.txt'), 'one\nSECRET\n');
-    unlinkSync(join(dir, '消す.txt'));
-    writeFileSync(join(dir, 'new.txt'), '1\n2\n');
-    writeFileSync(join(dir, 'pic.bin'), Buffer.from([0, 1, 2]));
-    const c = (await changesIn(dir, 'HEAD', (t) => t.replaceAll('SECRET', '[env:X]')))!;
-    assert.deepEqual(c.files.map((f) => [f.path, f.kind, f.added, f.removed]).sort(), [['a b.txt', 'update', 1, 1], ['new.txt', 'add', 2, 0], ['pic.bin', 'add', 0, 0], ['消す.txt', 'delete', 0, 1]].sort());
-    assert.ok(!JSON.stringify(c).includes('SECRET'));
-    assert.equal(c.files.find((f) => f.path === 'pic.bin')!.diff, null);
-    git('add', '-A');
-    git('commit', '-qm', 'y');
-    assert.equal((await changesIn(dir))!.files.length, 0);
-    assert.equal((await changesIn(dir, base))!.files.length, 4, 'since the work began, committed or not');
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test('reading Tailscale: names, and Funnel wherever it is turned on', () => {
   const status = { BackendState: 'Running', Self: { DNSName: 'My-PC.tail1.ts.net.', UserID: 7 }, User: { 7: { LoginName: 'me@example.com' } } };
   assert.deepEqual(readSelf(status), { dnsName: 'my-pc.tail1.ts.net', login: 'me@example.com' });
@@ -278,3 +255,173 @@ test('reading Tailscale: names, and Funnel wherever it is turned on', () => {
   assert.equal(readServed({ Foreground: { x: { Web: web('pc.ts.net:443', 'http://127.0.0.1:4781'), AllowFunnel: { 'pc.ts.net:443': true } } } }, 4781).funnel, true);
   assert.equal(readServed({ Web: web('pc.ts.net:443', 'http://127.0.0.1:3000'), AllowFunnel: { 'pc.ts.net:443': true } }, 4781).funnel, false, 'something else of theirs');
 });
+
+test('files from the phone reach the agent as paths; the phone is told names and ids only', () => world(async (w, post, project) => {
+  const cookie = await w.pair();
+  const id = uuid();
+  const piece = (at: number, data: string, total = 6, file = id) => w.call('POST', `/p/attachments/${file}?name=${encodeURIComponent('../見積 書.pdf')}&at=${at}&total=${total}`, data, { cookie, 'content-type': 'application/octet-stream' });
+  assert.deepEqual((await piece(0, 'abc')).body, { at: 3, file: null });
+  assert.deepEqual((await piece(0, 'abc')).body, { at: 3, file: null }, 'the same piece again changes nothing');
+  assert.deepEqual((await piece(5, 'f')).body, { at: 3, file: null }, 'a gap is told, not filled');
+  const { file } = (await piece(3, 'def')).body;
+  assert.equal((await piece(3, 'def')).body.file, file, 'the last answer was lost: the same file, not a second one');
+  const ask = { id: uuid(), projectId: project, text: '', files: [file, file] };
+  const r = await w.call('POST', '/p/start', ask, { cookie });
+  assert.equal(r.status, 200);
+  await settle(() => w.started.length === 1);
+  const paths = w.started[0]!.prompt.match(/^- (.*)$/gm)!.map((l) => l.slice(2));
+  assert.equal(paths.length, 1);
+  assert.equal(readFileSync(paths[0]!, 'utf8'), 'abcdef');
+  assert.ok(paths[0]!.startsWith(join(w.home, 'attachments')));
+  const work = w.app.phone.work(r.body.sessionId);
+  assert.deepEqual([work.request, work.requestFiles], ['添付ファイルを確認してください。', ['見積 書.pdf']]);
+  assert.ok(!JSON.stringify(work).includes('attachments'));
+  // Only files that were sent can be named: a path or another id is refused, and nothing starts.
+  for (const bad of ['..', '../db.sqlite', uuid()]) assert.equal((await w.call('POST', '/p/start', { ...ask, id: uuid(), files: [bad] }, { cookie })).status, 409, bad);
+  assert.equal((await piece(0, 'x', 31 * 1024 * 1024, uuid())).status, 413);
+  assert.equal(w.started.length, 1);
+}));
+
+test('a request that names its workspace is told where it goes; the beginning of a reply is plain words', () => world(async (w, post, project) => {
+  mkdirSync(join(w.home, 'レポート'));
+  const report = w.app.addProject(join(w.home, 'レポート'), 'レポート');
+  assert.equal((await post('/p/route', { text: 'レポートで、表紙を直して' })).body.projectId, report);
+  assert.equal((await post('/p/route', { text: '表紙を直して' })).body.projectId, null);
+  assert.equal((await post('/p/route', { text: ' ' })).status, 200);
+  assert.equal((await post('/p/route', { text: 'レポート' })).body.nameOnly, true, 'a name alone asks for nothing yet');
+  const offered = (await post('/p/route/suggest', { text: '表紙を直して', shown: [report] })).body.candidates;
+  assert.equal(offered[0], report, 'what is on the screen keeps its place');
+  assert.deepEqual((await post('/p/route/suggest', { text: '', shown: [] })).body.candidates, []);
+  assert.equal(snippetOf('## 結果\n- **直した** [x](http://a)\n| a | b |\n```\ncode\n```\n終わり'), '結果 直した x 終わり');
+  assert.equal(snippetOf('```\nのみ\n```'), null);
+  assert.ok(project);
+}));
+
+test('a folder the PC found becomes a workspace when work starts there; nothing else can be named from the phone', () => world(async (w, post) => {
+  const disk = join(w.home, 'disk', 'diarybox');
+  mkdirSync(join(disk, '.git'), { recursive: true });
+  const answer = (await post('/p/route/folders', { text: 'diaryboxで、記録の画面を直して' })).body;
+  const found = answer.folders;
+  assert.equal(answer.sure, true);
+  assert.deepEqual(found.map((f: { name: string }) => f.name), ['diarybox']);
+  assert.deepEqual(Object.keys(found[0]).sort(), ['key', 'name', 'where']);
+  const count = () => w.app.core.state.projects.size;
+  const before = count();
+  for (const folder of [disk, 'nope', '']) assert.ok((await post('/p/start', { id: uuid(), folder, text: 'x' })).status >= 400, folder);
+  assert.equal(count(), before, 'a path is not a key');
+  const ask = { id: uuid(), folder: found[0].key, text: 'diaryboxで、記録の画面を直して', placed: { by: 'asked' } };
+  assert.equal((await post('/p/start', ask)).status, 200);
+  assert.equal((await post('/p/start', ask)).status, 200, 'the same request again');
+  await settle(() => w.started.length === 1);
+  assert.equal(count(), before + 1);
+  assert.equal(w.started[0]!.cwd, disk);
+  assert.deepEqual((await post('/p/route/folders', { text: 'diaryboxで、直して' })).body.folders, [], 'a workspace now');
+}));
+
+test('files that were given up do not keep new ones out', () => {
+  let now = 0;
+  const up = new Uploads(() => 'stored', () => now);
+  const id = (n: number) => `file-number-${String(n).padStart(6, '0')}`;
+  const big = 30 * 1024 * 1024;
+  for (const n of [1, 2, 3]) up.piece('phone', id(n), 0, big, 'a', Buffer.alloc(10));
+  assert.throws(() => up.piece('phone', id(4), 0, 5, 'b', Buffer.alloc(5)), /量を超えて/);
+  up.drop('other', id(1));
+  assert.throws(() => up.piece('phone', id(4), 0, 5, 'b', Buffer.alloc(5)), /量を超えて/, 'not for another device to drop');
+  up.drop('phone', id(1));
+  assert.equal(up.piece('phone', id(4), 0, 5, 'b', Buffer.alloc(5)).file, 'stored');
+  up.piece('phone', id(5), 0, big, 'a', Buffer.alloc(10));
+  now = 31_000; // the page was closed: nothing moves any more
+  up.piece('phone', id(3), 10, big, 'a', Buffer.alloc(10));
+  assert.throws(() => up.piece('other', id(6), 0, big, 'c', Buffer.alloc(5)), /量を超えて/, "another device's files stay");
+  assert.equal(up.piece('phone', id(7), 0, 5, 'b', Buffer.alloc(5)).file, 'stored');
+  assert.equal(up.piece('phone', id(3), 20, big, 'a', Buffer.alloc(10)).at, 30, 'the one that moves goes on');
+});
+
+test('new work from the phone may be given one of the newest models and an effort it has, and nothing else', () => world(async (w, post, project) => {
+  // world() posts as the paired phone; the list is read the same way.
+  const list = await w.app.phone.models();
+  assert.deepEqual(list.map((m) => m.id), ['opus', 'fable', 'sonnet', 'haiku'], 'no default entry, no fixed older version');
+  const ask = { projectId: project, text: 'x' };
+  for (const bad of [{ model: 'claude-opus-4-8' }, { model: 'opus', effort: 'ultra' }, { model: 'haiku', effort: 'low' }, { model: '--dangerously' }]) assert.equal((await post('/p/start', { id: uuid(), ...ask, ...bad })).status, 409, JSON.stringify(bad));
+  assert.equal(w.started.length, 0);
+  const id = uuid();
+  const r = await post('/p/start', { id, ...ask, model: 'sonnet', effort: 'high', placed: { by: 'asked', offered: [project] } });
+  await settle(() => w.started.length === 1);
+  assert.deepEqual([w.started[0]!.model, w.started[0]!.effort, w.started[0]!.guarded!()], ['sonnet', 'high', null]);
+  assert.equal((await post('/p/start', { id, ...ask, model: 'opus', effort: 'high' })).status, 409, 'an id stands for one instruction, its model included');
+  assert.equal((w.app as unknown as { placements: { movable(id: string): boolean } }).placements.movable(r.body.sessionId), true, 'placed wrongly, it can be moved at the PC');
+  const home = w.app.phone.home();
+  assert.deepEqual([home.ai, home.projects[0]!.ai], [{ model: 'sonnet', effort: 'high' }, { model: 'sonnet', effort: 'high' }], 'the next one begins with it');
+}));
+
+test('how the work is going: what it says and does since the last request, only what is new, and all of a line when it is opened', () => world(async (w, post, project) => {
+  const cookie = await w.pair();
+  const get = async (path: string) => (await w.call('GET', path, undefined, { cookie }));
+  const id = finished(w, project);
+  const write = (role: string, text: string) => w.sink.transcript(id, { role, text } as never);
+  const read = async (after = 0) => (await get(`/p/work/${id}?after=${after}`)).body.story;
+  write('user', '前の指示');
+  write('assistant', '前の途中経過');
+  write('user', '速くして');
+  w.app.core.sessionUpdate(id, { lifecycle: 'running' });
+  assert.deepEqual((await read()).entries, [], 'nothing of the request before');
+  write('assistant', '原因を**調べます**');
+  write('tool', '▶ Bash {"command":"npm test\\necho 2"}');
+  write('tool', '✔ 12 passed\n詳しい出力');
+  write('system', 'Orreryの覚え書き');
+  const first = await read();
+  assert.deepEqual(first.entries.map((e: any) => [e.said ?? e.line, e.kind]), [['原因を**調べます**', undefined], ['Bash  npm test', 'call'], ['12 passed', 'ok']]);
+  assert.equal(JSON.stringify(first).includes('詳しい出力'), false, 'the rest is not sent before it is asked for');
+  const [, call, result] = first.entries;
+  assert.equal((await get(`/p/work/${id}/story/${call.seq}`)).body.text, 'command: npm test\necho 2');
+  assert.equal((await get(`/p/work/${id}/story/${result.seq}`)).body.text, '12 passed\n詳しい出力');
+  const other = finished(w, project);
+  assert.equal((await get(`/p/work/${other}/story/${result.seq}`)).status, 404, 'not under the name of other work');
+  assert.equal((await w.call('GET', `/p/work/${id}/story/${result.seq}`, undefined, { cookie: '' })).status, 401);
+  assert.deepEqual([(await read(result.seq)).fresh, (await read(result.seq)).entries], [false, []]);
+
+  // A write whose arguments were cut in the record is still told by its file.
+  write('tool', `▶ Write ${JSON.stringify({ file_path: 'C:\\x\\長い.md', content: 'あ'.repeat(3000) }).slice(0, 2000)}`);
+  write('tool', '▶ mcp__github__list_issues {}');
+  write('assistant', 'できました');
+  const next = await read(result.seq);
+  assert.equal(next.fresh, false);
+  assert.deepEqual(next.entries.map((e: any) => e.said ?? e.line), ['Write  C:\\x\\長い.md', 'github list_issues', 'できました']);
+  w.app.core.sessionUpdate(id, { lifecycle: 'turn_finished', lastTurnOutcome: 'completed', lastText: 'できました' });
+  assert.equal((await read()).reply, next.entries.at(-1).seq, 'the reply is known in it, so it is not shown twice');
+
+  // Longer than one reading of the record.
+  for (let i = 0; i < 250; i++) write('tool', `✔ ${i}`);
+  const gap = await read(next.entries.at(-1).seq);
+  assert.deepEqual([gap.fresh, gap.earlier, gap.entries.length, gap.entries[0].line], [true, true, 200, '50'], 'no gap is left unsaid');
+  const before = (await get(`/p/work/${id}/story?before=${gap.entries[0].seq}`)).body;
+  assert.equal(before.entries[0].said, '原因を**調べます**', 'back to the request, and no further');
+  assert.equal(before.entries.at(-1).line, '49');
+  assert.equal(before.earlier, false);
+  write('user', '次');
+  assert.deepEqual([(await read(gap.entries.at(-1).seq)).fresh, (await read(gap.entries.at(-1).seq)).entries], [true, []], 'another request begins another story');
+}));
+
+test('stopped on the way: the reply on the page is known to be to the request before', () => world(async (w, _post, project) => {
+  const id = finished(w, project);
+  w.sink.transcript(id, { role: 'assistant', text: 'できました' });
+  w.sink.transcript(id, { role: 'user', text: '次' });
+  w.sink.transcript(id, { role: 'assistant', text: '途中です' });
+  w.app.core.sessionUpdate(id, { lifecycle: 'interrupted' });
+  assert.equal(w.app.phone.work(id).replyBefore, true);
+  const [first] = w.app.store.readTranscript(id);
+  assert.equal(w.app.phone.work(id).replyAt, first!.at, 'the time of the answer that is shown');
+  assert.equal(w.app.phone.work(id).story.entries.length, 1);
+}));
+
+test('stopped work does not push finished work off the list, and what was put away is not on the phone', () => world(async (w, post, project) => {
+  const [a, b] = [finished(w, project), finished(w, project)];
+  const c = finished(w, project);
+  w.app.core.sessionUpdate(c, { lifecycle: 'error' });
+  const before = w.app.phone.home();
+  assert.deepEqual(before.done.map((s) => s.state).sort(), ['done', 'done', 'stopped']);
+  for (const id of [b, a]) {
+    assert.equal((await post(`/p/work/${id}/accept`, { id: uuid() })).status, 200);
+  }
+  assert.deepEqual(w.app.phone.home().done.map((s) => s.id), [c]);
+}));

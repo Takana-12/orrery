@@ -159,6 +159,45 @@ export function readPlace(raw: string, places: Place[]): PlaceReading {
   return { kind: 'split', parts: parts.filter((p) => p.text) };
 }
 
+/** A folder on this computer that is no workspace yet. */
+export interface UnlistedFolder {
+  path: string;
+  name: string;
+  /** It is a project, not a folder that merely holds files. */
+  project: boolean;
+}
+
+/**
+ * Does a request that names no workspace name one of these folders? `sure`: it is said outright to be the place
+ * ("diaryboxで、…"), is a project, and no other folder or workspace has that name. `near`: named, but not that surely.
+ * `only`: the name is all there is (an answer to "where?").
+ */
+export function readFolder(raw: string, places: Place[], folders: UnlistedFolder[]): { sure: string | null; near: string[]; only: boolean } {
+  const text = String(raw ?? '').normalize('NFKC');
+  const none = { sure: null, near: [], only: false };
+  const byName = new Map<string, UnlistedFolder[]>();
+  for (const f of folders) {
+    const k = foldName(f.name);
+    if (k.length >= 3 && !PLAIN_FOLDERS.has(k)) byName.set(k, [...(byName.get(k) ?? []), f]);
+  }
+  // Projects first: of two folders with one name, the other is mostly a copy or what came out of it.
+  const pathsOf = (k: string): string[] => [...(byName.get(k) ?? [])].sort((a, b) => Number(b.project) - Number(a.project)).map((f) => f.path);
+  const bare = foldName(text.replace(/(?:で(?:す)?)?[。.!、,\s]*$/u, ''));
+  if (byName.has(bare)) return { sure: null, near: pathsOf(bare), only: true };
+  // Only names that are there at all: a computer has thousands of folders, a request a few words.
+  const said = foldName(text);
+  const asPlaces = [...byName.keys()].filter((k) => said.includes(k)).map((k) => ({ id: `folder:${k}`, name: byName.get(k)![0]!.name, rootPath: '', aliases: [] }));
+  if (!asPlaces.length) return none;
+  const hits = hitsIn(text, [...places, ...asPlaces]);
+  const [first] = hits;
+  if (!first?.id.startsWith('folder:')) return none;
+  const k = first.id.slice(7);
+  // "Notionの…": a folder of files with an ordinary name is no sign of the place, unless it is said to be the place.
+  const near = first.outright ? pathsOf(k) : pathsOf(k).filter((p) => byName.get(k)!.some((f) => f.project && f.path === p));
+  const alone = hits.every((h) => h.id === first.id) && !text.slice(0, first.at).trim() && !mentionedPlaces(text.slice(first.end), places).length;
+  return { sure: alone && first.outright && near.length === 1 && byName.get(k)![0]!.project ? near[0]! : null, near, only: false };
+}
+
 const ROMAJI: Record<string, string> = Object.fromEntries((
   'きゃ kya きゅ kyu きょ kyo しゃ sha しゅ shu しょ sho ちゃ tya ちゅ tyu ちょ tyo にゃ nya にゅ nyu にょ nyo ひゃ hya ひゅ hyu ひょ hyo みゃ mya みゅ myu みょ myo りゃ rya りゅ ryu りょ ryo ぎゃ gya ぎゅ gyu ぎょ gyo じゃ zya じゅ zyu じょ zyo びゃ bya びゅ byu びょ byo ぴゃ pya ぴゅ pyu ぴょ pyo ふぁ ha ふぃ hi ふぇ he ふぉ ho てぃ ti でぃ di ゔ bu '
   + 'あ a い i う u え e お o か ka き ki く ku け ke こ ko さ sa し shi す su せ se そ so た ta ち ti つ tu て te と to な na に ni ぬ nu ね ne の no は ha ひ hi ふ hu へ he ほ ho ま ma み mi む mu め me も mo や ya ゆ yu よ yo ら ra り ri る ru れ re ろ ro わ wa を o ん n が ga ぎ gi ぐ gu げ ge ご go ざ za じ zi ず zu ぜ ze ぞ zo だ da ぢ zi づ zu で de ど do ば ba び bi ぶ bu べ be ぼ bo ぱ pa ぴ pi ぷ pu ぺ pe ぽ po ぁ a ぃ i ぅ u ぇ e ぉ o ゃ ya ゅ yu ょ yo'

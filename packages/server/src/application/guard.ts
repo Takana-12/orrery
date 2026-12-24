@@ -1,6 +1,6 @@
-// Which work was steered from the phone, and how much of what its agent does is therefore asked about, one request at a
-// time (the two levels: core/guard.ts, which judges; the provider adapter enforces). It is remembered across restarts,
-// and only the human at the PC turns it off.
+// Which work was steered from the phone while 厳格モード was on: what its agent does is asked about, one request at a time
+// (core/guard.ts judges; the provider adapter enforces). It is remembered across restarts, and only the human at the PC
+// turns it off.
 import type { GuardLevel } from '#core';
 import type { Runtime } from './runtime.ts';
 
@@ -15,12 +15,6 @@ export class Guard {
 
   levelOf(sessionId: string): GuardLevel | null {
     return this.on.get(sessionId) ?? null;
-  }
-
-  /** An instruction came from the phone: at least this level from now on, never less than it already has. True when it changed. */
-  raise(sessionId: string, level: GuardLevel): boolean {
-    const now = this.levelOf(sessionId);
-    return now !== 'strict' && now !== level && this.set(sessionId, level);
   }
 
   /** True when it changed. Written down first: a crash in between leaves the work guarded. */

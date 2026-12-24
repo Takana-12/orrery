@@ -6,11 +6,11 @@ const KINDS = ['accept', 'reopen'];
 export const UNDO_MS = 10_000;
 
 export class Finished {
-  constructor({ outbox, now = Date.now }) {
-    Object.assign(this, { outbox, now });
+  constructor({ outbox, now = Date.now, onNews = () => {} }) {
+    Object.assign(this, { outbox, now, onNews });
     /** work id -> { s: its row, want: 'done' | 'open', settledAt: when the PC said yes } */
     this.marks = new Map();
-    /** What there is to say about it: { s: the row, at, error? } */
+    /** What there is to say about it: { all: the rows, at, error? } */
     this.notice = null;
   }
 
@@ -18,14 +18,16 @@ export class Finished {
     return this.outbox.of(id).find((e) => KINDS.includes(e.kind));
   }
 
-  finish(s) {
-    this.notice = { s, at: this.now() };
-    this.want(s, 'done');
+  finish(...works) {
+    if (!works.length) return;
+    this.notice = { all: works, at: this.now() };
+    for (const s of works) this.want(s, 'done');
+    this.onNews();
   }
 
-  reopen(s) {
-    if (this.notice?.s.id === s.id) this.notice = null;
-    this.want(s, 'open');
+  reopen(...works) {
+    if (this.notice?.all.some((n) => works.some((s) => s.id === n.id))) this.notice = null;
+    for (const s of works) this.want(s, 'open');
   }
 
   want(s, want) {
@@ -54,7 +56,7 @@ export class Finished {
       const m = this.marks.get(e.about);
       this.marks.delete(e.about);
       // Finishing failed, but it was to be taken back anyway: it is where the human wants it.
-      if (!(e.kind === 'accept' && m?.want === 'open')) this.notice = { s: m?.s ?? { id: e.about, title: '作業' }, at: this.now(), error: `${e.kind === 'accept' ? '完了にできませんでした' : '戻せませんでした'}：${e.error ?? '理由は分かりません'}` };
+      if (!(e.kind === 'accept' && m?.want === 'open')) this.notice = { all: [m?.s ?? { id: e.about, title: '作業' }], at: this.now(), error: `${e.kind === 'accept' ? 'アーカイブできませんでした' : '戻せませんでした'}：${e.error ?? '理由は分かりません'}` };
       this.outbox.drop(e.id);
     }
   }
@@ -72,7 +74,7 @@ export class Finished {
     const away = new Set();
     for (const [id, m] of this.marks) {
       if (m.want === 'done') away.add(id);
-      else if (!listed.has(id)) back.push(m.s);
+      else if (!listed.has(id)) back.push({ ...m.s, unread: false }); // called done is looked at, for the PC too: it must not change place when the PC's state comes
     }
     return { ...home, done: [...back, ...home.done.filter((s) => !away.has(s.id))] };
   }

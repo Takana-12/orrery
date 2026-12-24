@@ -70,7 +70,7 @@ export async function phoneWorld({ home = mkdtempSync(join(tmpdir(), 'orrery-pho
     new Proxy({
       provider,
       capabilities: () => ({}),
-      listModels: async () => [],
+      listModels: async () => provider === 'claude' ? [['default', 'Default'], ['opus', 'Opus 5.6'], ['fable', 'Fable 5.2'], ['sonnet', 'Sonnet 5.6'], ['haiku', 'Haiku 5.5'], ['claude-opus-4-8', 'Opus 4.8']].map(([id, label]) => ({ id, label, efforts: id === 'haiku' ? [] : ['low', 'medium', 'high', 'xhigh', 'max'] })) : [],
       authStatus: async () => ({ loggedIn: true }),
       limits: async () => [],
       isLive: (id: string) => live.has(id),
@@ -97,6 +97,7 @@ export async function phoneWorld({ home = mkdtempSync(join(tmpdir(), 'orrery-pho
   const { net, api } = fakeTailscale();
   const app = new App({
     dbPath: join(home, 'db.sqlite'),
+    workRoots: () => [{ path: join(home, 'disk'), skip: [] }], // never this computer's own folders
     tailscale: api,
     speech: { close() {}, status: () => ({ state: 'ready' }) } as never,
     adapters: (s) => {
@@ -119,7 +120,7 @@ export async function phoneWorld({ home = mkdtempSync(join(tmpdir(), 'orrery-pho
         res.on('end', () => ok({ status: res.statusCode!, headers: res.headers, body: /json/.test(res.headers['content-type'] ?? '') ? JSON.parse(text) : text }));
       });
       req.on('error', fail);
-      req.end(body === undefined ? undefined : JSON.stringify(body));
+      req.end(body === undefined ? undefined : /octet-stream/.test(headers['content-type'] ?? '') ? (body as string | Buffer) : JSON.stringify(body));
     });
   /** Let a phone in, as the human would. Answers the cookie it was given. */
   const pair = async (headers: Record<string, string> = {}): Promise<string> => {

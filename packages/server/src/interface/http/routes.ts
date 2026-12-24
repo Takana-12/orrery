@@ -77,7 +77,7 @@ export const ROUTES: Route[] = [
     const after = query.get('after');
     return { entries: app.store.readTranscript(params[0]!, 200, { before: before ? Number(before) : undefined, after: after ? Number(after) : undefined }) };
   }),
-  get('/api/models/(claude|codex)', async ({ app, params }) => ({ models: await app.listModels(provider(params[0]), { maxAgeMs: MODELS_MAX_AGE_MS }) })),
+  get('/api/models/(claude|codex)', async ({ app, params }) => ({ models: await app.modelChoices(provider(params[0]), { maxAgeMs: MODELS_MAX_AGE_MS }) })),
   get('/api/app-update', ({ appUpdate }) => (appUpdate ? appUpdate.status() : { mode: 'console' })),
   get('/api/storage', ({ app }) => app.storage()),
   get('/api/usage', ({ app }) => app.usageSummary()),
@@ -89,8 +89,8 @@ export const ROUTES: Route[] = [
 
   // ---- the app itself ----
   { method: 'POST', path: /^\/api\/attachments$/, rawLimit: MAX_ATTACHMENT_BYTES, handle: ({ app, query, body }) => app.saveAttachment(query.get('name') ?? '', body) },
-  post('/api/models/(claude|codex)/refresh', async ({ app, params }) => ({ models: await app.listModels(provider(params[0]), { fresh: true }) })),
-  post('/api/projects', ({ app, body }) => ({ projectId: app.addProject(String(body.path ?? ''), body.name) })),
+  post('/api/models/(claude|codex)/refresh', async ({ app, params }) => ({ models: await app.modelChoices(provider(params[0]), { fresh: true }) })),
+  post('/api/projects', ({ app, body }) => ({ projectId: app.enterWorkspace({ path: String(body.path ?? ''), name: body.name, create: body.create === true }) })),
   post(`/api/projects/${ID}/rename`, ({ app, params, body }) => ({ name: app.renameProject(params[0]!, String(body.name ?? '')) })),
   post(`/api/projects/${ID}/options`, ({ app, params, body }) => {
     app.setProjectOptions(params[0]!, { useWorktree: body.useWorktree, preamble: body.preamble, approvalMode: body.approvalMode, captureKnowledge: body.captureKnowledge, description: body.description, aliases: body.aliases });
@@ -119,6 +119,16 @@ export const ROUTES: Route[] = [
   post(`/api/knowledge/entries/${ID}/remove`, ({ app, params }) => (app.removeKnowledgeEntry(params[0]!), OK)),
   post('/api/knowledge/seen', ({ app }) => (app.markKnowledgeSeen(), OK)),
   post('/api/knowledge/tune', ({ app, body }) => (app.sendKnowledgeTune(body?.text), OK)),
+  // こだわり診断: looking proposes, only apply writes (and undo takes one back).
+  post('/api/knowledge/checkup/start', ({ app, body }) => (app.startCheckup(body?.ai), OK)),
+  post('/api/knowledge/checkup/cancel', ({ app }) => (app.cancelCheckup(), OK)),
+  post('/api/knowledge/checkup/look', async ({ app }) => (await app.lookCheckup(), OK)),
+  post('/api/knowledge/checkup/apply', ({ app, body }) => app.applyCheckup(body?.ids)),
+  post(`/api/knowledge/checkup/findings/${ID}/(skip|offer|undo)`, ({ app, params }) => {
+    if (params[1] === 'undo') app.undoCheckup(params[0]);
+    else app.skipCheckup(params[0], params[1] === 'skip');
+    return OK;
+  }),
   post('/api/app-update/check', async ({ appUpdate }) => {
     if (!appUpdate?.check) throw new HttpError(400, 'コンソールから起動しているため、ここからは確認できません。');
     return appUpdate.check();
@@ -163,6 +173,8 @@ export const ROUTES: Route[] = [
   // ---- where a request goes, when no workspace was chosen for it ----
   post('/api/route', ({ app, body }) => app.routeRequest(body ?? {})),
   post('/api/route/suggest', ({ app, body }) => app.suggestPlaces(body ?? {})),
+  post('/api/route/folder', ({ app, body }) => app.namedFolder(body ?? {})),
+  post('/api/route/folder/search', ({ app, body }) => app.searchFolders(body ?? {})),
   post('/api/route/learn', ({ app, body }) => app.learnPlace(body ?? {})),
   post(`/api/projects/${ID}/forget-alias`, ({ app, params, body }) => (app.forgetAlias(params[0]!, body?.alias), OK)),
   post(`/api/sessions/${ID}/move`, ({ app, params, body }) => app.moveSession(params[0]!, String(body?.projectId ?? ''))),

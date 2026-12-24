@@ -5,6 +5,7 @@ import type { AttentionItem, ProviderCapabilities, ProviderId, AgentSession } fr
 import type { Accounts } from './accounts.ts';
 import type { Guard } from './guard.ts';
 import type { Journal } from './journal.ts';
+import type { KnowledgeCheckup } from './knowledge-checkup.ts';
 import type { KnowledgeTune } from './knowledge-tune.ts';
 import type { Processes } from './processes.ts';
 import type { PullRequests } from './pull-requests.ts';
@@ -27,6 +28,7 @@ export interface ReadModelDeps {
   sessions: Sessions;
   chats: SideChats;
   knowledgeTune: KnowledgeTune;
+  knowledgeCheckup: KnowledgeCheckup;
   voice: Voice;
   accounts: Accounts;
   secrets: Secrets;
@@ -156,6 +158,8 @@ export function snapshot(rt: Runtime, d: ReadModelDeps, { history = true }: { hi
       heading: KNOWLEDGE_HEADING,
       /** The こだわり chat: its conversation and whether a message is being read. */
       tune: d.knowledgeTune.view(),
+      /** こだわり診断: how far it is, and the last result with what was decided on each proposal. */
+      checkup: d.knowledgeCheckup.view(),
     },
     /** Side chats: conversations beside the work. Not work: never in the lists, the counts or the inbox. */
     chats: d.chats.view(),

@@ -1,6 +1,7 @@
 // こだわり: one editable prompt per section. Attachment limits and merging belong to the logic/core layers.
-import { addKnowledgeEntry, markKnowledgeSeen, removeKnowledgeDomain, removeKnowledgeEntry, setKnowledgeDomain, setKnowledgeSettings, updateKnowledgeEntry } from '../../logic/actions.js';
+import { addKnowledgeEntry, lookCheckup, markKnowledgeSeen, removeKnowledgeDomain, removeKnowledgeEntry, setKnowledgeDomain, setKnowledgeSettings, updateKnowledgeEntry } from '../../logic/actions.js';
 import { domainClipboard, knowledgeModel, knowledgeUsage, tone } from '../../logic/knowledge.js';
+import { checkupModel } from '../../logic/checkup.js';
 import { MOD } from '../../logic/platform.js';
 import { store } from '../../logic/store.js';
 import { copyButton } from '../copy-button.js';
@@ -118,12 +119,14 @@ export function knowledgeView() {
   const fresh = new Set(store.state.knowledge?.entries.filter((e) => !e.seen).map((e) => e.id) ?? []);
   const open = new Set(store.state.knowledge?.domains.map((d) => d.id) ?? []);
   markKnowledgeSeen();
+  void lookCheckup();
 
   const kset0 = store.state.settings?.knowledge ?? {};
   const capture = toggle('指示からこだわりを記録する', (v) => setKnowledgeSettings({ capture: v }), kset0.capture !== false);
   const inject = toggle('新しい作業に付ける', (v) => setKnowledgeSettings({ inject: v }), kset0.inject !== false);
   const total = el('span', {});
   const totalNote = el('small', {});
+  const checkupDue = el('span', { class: 'kn-due', hidden: true }, '新しいモデル');
   const domains = el('div', {});
   const sections = new Map();
 
@@ -142,7 +145,8 @@ export function knowledgeView() {
 
   $('main').replaceChildren(el('div', { class: 'pad settings knowledge' },
     el('h1', { class: 'kn-h1' }, el('button', { class: 'quiet', onclick: () => go('#/settings') }, icon('back', 's'), '設定'), icon('bulb', 'l'), 'こだわり',
-      el('button', { type: 'button', class: 'kn-tune-open', title: '指示や要望を渡して、AIにこだわりとして整理してもらう', onclick: () => go('#/knowledge/tune') }, icon('message', 's'), 'AIと整える')),
+      el('button', { type: 'button', class: 'kn-tune-open', title: '最新のモデルに合っているかを調べ、直す所を提案します', onclick: () => go('#/knowledge/checkup') }, icon('gauge', 's'), '診断', checkupDue),
+      el('button', { type: 'button', class: 'kn-tune-open second', title: '指示や要望を渡して、AIにこだわりとして整理してもらう', onclick: () => go('#/knowledge/tune') }, icon('message', 's'), 'AIと整える')),
     el('p', { class: 'note' }, 'セクションごとに、一つのプロンプトとして記録します。作業への添付は各セクション5,000字まで。'),
     el('section', { class: 'set-group' },
       el('div', { class: 'set-row' }, el('div', { class: 'lab' }, el('b', {}, '指示からこだわりを記録する'), el('small', {}, '新しい作業の指示・追加の指示・却下の理由を読み、繰り返し通用しそうなものを自動で記録します')), el('div', { class: 'ctl' }, capture)),
@@ -161,6 +165,7 @@ export function knowledgeView() {
       const kset = st.settings.knowledge ?? { capture: true, inject: true };
       capture.checked = kset.capture !== false;
       inject.checked = kset.inject !== false;
+      checkupDue.hidden = !checkupModel(st).due;
       const u = knowledgeUsage(st);
       total.className = 'kn-count';
       total.textContent = `${fmt(u.total.chars)} 字`;

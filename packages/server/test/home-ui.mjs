@@ -145,15 +145,19 @@ async function verify() {
     await shot('02-writing');
     await write('form.new textarea', '');
     assert.equal((await buttons('.home .s-foot form')).length, 3, 'and go with them');
-    // Before a word is written: the effort, then the agent.
+    // Before a word is written: who answers and how hard it thinks, with one press.
     await click('form.new .ai-chip');
     await until(() => has('.ai-menu:popover-open'), 'who answers');
     await sleep(250);
     await shot('02b-ai-at-rest');
-    await click('.ai-menu > .fx .fx-bar:nth-child(3)');
+    await click('.ag-row[data-model=opus] [data-effort=high]');
     assert.match(await run('document.querySelector("form.new .ai-chip").title'), /Claude Code・Opus・思考量 高/);
-    await click('.ai-agent[data-agent=codex]');
-    await until(async () => /Codex・GPT/.test(await run('document.querySelector("form.new .ai-chip").title')), 'Codex, with one press');
+    await until(async () => !(await has('.ai-menu:popover-open')), 'the menu goes');
+    await click('form.new .ai-chip');
+    await until(() => has('.ai-menu:popover-open'), 'who answers, again');
+    await sleep(250);
+    await click('.ag-row[data-model=gpt] [data-effort=low]');
+    await until(async () => /Codex・GPT・思考量 低/.test(await run('document.querySelector("form.new .ai-chip").title')), 'Codex, with one press');
     await until(async () => !(await has('.ai-menu:popover-open')), 'the menu closed');
 
     // The menu: inside the window, closed by Escape, by its button and by leaving the screen.

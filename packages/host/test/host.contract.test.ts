@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { isAbsolute } from 'node:path';
 import { host } from '../src/index.ts';
 
@@ -52,6 +53,12 @@ test('host: it lists the copies of an agent the desktop apps keep: full paths th
 test('host: it says where the Tailscale command is, or that there is none', () => {
   const bin = host.tailscaleBin();
   assert.ok(bin === null || isAbsolute(bin));
+});
+
+test('host: it says where the person keeps folders: full paths that exist, the home folder first', () => {
+  const roots = host.workRoots();
+  assert.equal(roots[0]!.path, homedir());
+  for (const r of roots) assert.ok(isAbsolute(r.path) && existsSync(r.path) && r.skip.length > 0, r.path);
 });
 
 test('host: it can open a file or folder, or show it in its folder (not run here: it would open a window)', () => {

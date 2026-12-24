@@ -8,8 +8,8 @@ import { mustProject, mustSession } from './runtime.ts';
 import type { Runtime } from './runtime.ts';
 import type { Sessions, StartSessionInput } from './sessions.ts';
 
-/** named: the request said so. asked: the human picked when asked. split: one part of a request for several places. manual: chosen beforehand. */
-export const PLACED_BY = ['named', 'asked', 'split', 'manual'] as const;
+/** named: the request said so. found: a folder that was no workspace, which the helper AI was sure of. asked: the human picked when asked. split: one part of a request for several places. manual: chosen beforehand. */
+export const PLACED_BY = ['named', 'found', 'asked', 'split', 'manual'] as const;
 export type PlacedBy = (typeof PLACED_BY)[number];
 
 export interface Placement {

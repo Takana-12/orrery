@@ -1,7 +1,7 @@
 {
   "name": "orrery",
   "private": true,
-  "version": "0.12.0",
+  "version": "0.21.1",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -26,6 +26,8 @@
     "test:stuck-ui": "electron packages/server/test/stuck-ui.mjs",
     "test:ai-picker-ui": "electron packages/server/test/ai-picker-ui.mjs",
     "test:question-ui": "electron packages/server/test/question-ui.mjs",
+    "test:phone-ui": "electron packages/server/test/phone-ui.mjs && electron packages/server/test/phone-deck-ui.mjs && electron packages/server/test/phone-line-ui.mjs",
+    "test:checkup-ui": "electron packages/server/test/checkup-ui.mjs",
     "test:command-dir-ui": "electron packages/server/test/command-dir-ui.mjs",
     "typecheck": "tsc --noEmit",
     "e2e": "node packages/server/test/e2e.ts && node packages/server/test/e2e-supervisors.ts",

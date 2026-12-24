@@ -38,7 +38,7 @@ export function remoteSettings({ row, toggle }) {
   logBox.addEventListener('toggle', () => logBox.open && readLog());
   const addRow = row('許可した端末', el('small', {}, 'ここで許可した端末だけが使えます'), add);
   const awakeRow = row('作業中はスリープさせない', el('small', { class: 'wraps' }, '実行中・判断待ちの間だけです。ふたを閉じたときや、手動のスリープは防げません'), awake);
-  const strictRow = row('厳格モード', el('small', { class: 'wraps' }, 'オフ：スマホからの作業もワークスペースの「承認」の設定（既定はエージェントの審査）に従い、削除・push・デプロイ・送信だけは必ず確認します。オン：読み取りと作業フォルダ内の編集のほかは、すべて確認します'), strict);
+  const strictRow = row('厳格モード', el('small', { class: 'wraps' }, 'オフ：スマホからの作業もワークスペースの「承認」の設定（既定はエージェントの審査）に従います。push・削除・送信も同じです。オン：読み取りと作業フォルダ内の編集のほかは、すべて確認します'), strict);
   let sig = '';
 
   return {

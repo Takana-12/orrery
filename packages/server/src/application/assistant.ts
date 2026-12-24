@@ -3,8 +3,9 @@
 import type { HumanCheck, ProviderId, SideChatModel } from '#core';
 import type { PreferenceReader } from '../../../provider-shared/src/preferences.ts';
 import type { ReplyQuestion } from '../../../provider-shared/src/reply-questions.ts';
-import type { PlaceGuess, PlaceGuessInput, PlaceGuesser } from '../../../provider-shared/src/place-plan.ts';
+import type { FolderGuess, FolderGuessInput, PlaceGuess, PlaceGuessInput, PlaceGuesser } from '../../../provider-shared/src/place-plan.ts';
 import type { VoicePlanInput, VoicePlanner, VoiceTask, VoiceTidyInput } from '../../../provider-shared/src/voice-plan.ts';
+import type { CheckupChoice, CheckupInput, CheckupModel, CheckupReader, GuidePoint } from '../../../provider-shared/src/checkup.ts';
 import type { ScheduleSummarizer, SummaryInput } from '../../../provider-shared/src/schedule-summary.ts';
 import type { Runtime } from './runtime.ts';
 
@@ -114,7 +115,7 @@ export interface TuneInput {
 
 export type PreferenceModel = Pick<PreferenceReader, 'extractPreferences' | 'tunePreferences'>;
 /** What either provider can be asked as a helper with the human's chosen model: preferences, and voice requests. */
-export type HelperModel = PreferenceModel & { planVoice?: VoicePlanner['plan']; tidyVoice?: VoicePlanner['tidy']; warmVoice?: VoicePlanner['warm']; guessPlace?: PlaceGuesser['guess']; summarizeOutput?: ScheduleSummarizer['summarize'] };
+export type HelperModel = PreferenceModel & { planVoice?: VoicePlanner['plan']; tidyVoice?: VoicePlanner['tidy']; warmVoice?: VoicePlanner['warm']; guessPlace?: PlaceGuesser['guess']; findFolder?: PlaceGuesser['findFolder']; summarizeOutput?: ScheduleSummarizer['summarize']; researchGuidance?: CheckupReader['research']; diagnosePreferences?: CheckupReader['diagnose'] };
 
 /** Port: small helper jobs. Preferences can use either provider and the human's chosen model. */
 export interface AssistantModel {
@@ -156,6 +157,16 @@ export class Assistant {
     return this.preferenceModels[choice.provider]?.tunePreferences(input, choice) ?? Promise.resolve(null);
   }
 
+  /** What the makers' pages say about instructing these models. It is told their names, nothing of the human's. */
+  researchGuidance(models: CheckupModel[], choice: CheckupChoice, signal: AbortSignal): Promise<GuidePoint[] | null> {
+    return this.preferenceModels.claude?.researchGuidance?.(models, choice, signal) ?? Promise.resolve(null);
+  }
+
+  /** こだわり診断: the standing instructions read against that. Not queued: the human is waiting for it. */
+  diagnosePreferences(input: CheckupInput, choice: SideChatModel, signal: AbortSignal): ReturnType<CheckupReader['diagnose']> {
+    return this.preferenceModels[choice.provider]?.diagnosePreferences?.(input, choice, signal) ?? Promise.resolve(null);
+  }
+
   /** Voice input: split what was said into pieces of work. Not queued: the human is waiting in front of it. */
   planVoice(input: VoicePlanInput, choice: SideChatModel): Promise<{ tasks: VoiceTask[] } | null> {
     return this.preferenceModels[choice.provider]?.planVoice?.(input, choice) ?? Promise.resolve(null);
@@ -164,6 +175,11 @@ export class Assistant {
   /** Workspaces a request may be about, to be offered. Not queued: the human is waiting in front of it. Null when it could not be told. */
   guessPlace(input: PlaceGuessInput, choice: SideChatModel): Promise<PlaceGuess | null> {
     return this.preferenceModels[choice.provider]?.guessPlace?.(input, choice) ?? Promise.resolve(null);
+  }
+
+  /** Folders that are no workspace yet and that a request may be about. Not queued, as above. Null when it could not be told. */
+  findFolder(input: FolderGuessInput, choice: SideChatModel): Promise<FolderGuess | null> {
+    return this.preferenceModels[choice.provider]?.findFolder?.(input, choice) ?? Promise.resolve(null);
   }
 
   /** The human has begun to speak: have the helper that will read their words started and waiting, where the provider can. */

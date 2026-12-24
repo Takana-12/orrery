@@ -45,12 +45,12 @@ export function newWorkForm() {
   const folderOf = (v) => (v.startsWith('path:') ? v.slice(5) : '');
   const nameOf = (v) => store.state.projects.find((p) => p.id === v)?.name ?? (folderOf(v) ? baseName(folderOf(v)) : '');
   const projectOptions = () => [
-    ...(several() ? [{ value: AUTO, label: detected ? `自動: ${nameOf(detected)}` : '自動', sub: '依頼文の先頭に書いた名前の場所で始めます' }] : []),
+    ...(several() ? [{ value: AUTO, label: detected ? `自動: ${nameOf(detected)}` : '自動', sub: '依頼文から場所を決めます。なければPCのフォルダも探します' }] : []),
     ...store.state.projects.map((p) => ({ value: p.id, label: p.name, sub: p.rootPath })),
     ...picked.map((x) => ({ value: `path:${x.path}`, label: baseName(x.path), sub: x.path })),
   ];
-  /** With one workspace there is nothing to decide. */
-  const several = () => store.state.projects.length > 1;
+  /** With one workspace there is nothing to decide. With none, the folder is looked for on this computer. */
+  const several = () => store.state.projects.length !== 1;
   /** The workspace the words name so far, while none is chosen. */
   let detected = '';
   const listed = (v) => store.state.projects.some((p) => p.id === v) || picked.some((x) => `path:${x.path}` === v);
@@ -166,7 +166,6 @@ export function newWorkForm() {
   let shownProv = firstProv;
   const ai = aiPicker({
     value: initial,
-    recall: (prov) => stillValid(savedChoice(prov) ?? defaultChoice(prov), prov),
     onChange: (c) => {
       touched.ai = true;
       keepChoice(c);

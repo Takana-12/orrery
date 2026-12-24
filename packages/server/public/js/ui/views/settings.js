@@ -1,7 +1,8 @@
 // Settings: one row per setting — a short name and at most one short line on the left, its control on the right.
 import { askShutdown } from '../app-control.js';
-import { addProjectFromFolder, checkAppUpdate, loadAppUpdate, loadStorage, prepareVoice, purgeStorage, renameProject, runAppUpdate, setKnowledgeSettings, setProjectApproval, setProjectCapture, setProjectAliases, setProjectDescription, setProjectPreamble, setProjectWorktree, setSettings, setVoiceSettings } from '../../logic/actions.js';
+import { addProjectFromFolder, checkAppUpdate, loadAppUpdate, loadStorage, lookCheckup, prepareVoice, purgeStorage, renameProject, runAppUpdate, setKnowledgeSettings, setProjectApproval, setProjectCapture, setProjectAliases, setProjectDescription, setProjectPreamble, setProjectWorktree, setSettings, setVoiceSettings } from '../../logic/actions.js';
 import { fullStamp } from '../../logic/format.js';
+import { checkupLine } from '../../logic/checkup.js';
 import { knowledgeUsage } from '../../logic/knowledge.js';
 import { TRAY } from '../../logic/platform.js';
 import { newlineKeys, SEND_MODES, sendMode, setSendMode } from '../../logic/send-key.js';
@@ -219,6 +220,11 @@ export function settingsView() {
   // The こだわり chat: hand over instructions or wishes and have them sorted into preferences (nothing is carried out).
   const kTune = el('button', { type: 'button', onclick: () => go('#/knowledge/tune') }, icon('message', 's'), el('span', {}, '開く'));
 
+  // こだわり診断: do they still suit the newest models? Proposes; nothing changes until it is approved there.
+  const kCheckNote = el('small', {});
+  const kCheck = el('button', { type: 'button', onclick: () => go('#/knowledge/checkup') }, icon('gauge', 's'), el('span', {}, '診断'));
+  void lookCheckup();
+
   // ---- プロジェクト ----
   const projects = el('div', {});
   const noProjects = el('p', { class: 'note' }, 'まだありません');
@@ -283,7 +289,7 @@ export function settingsView() {
     modelsBtn.disabled = false;
     const parts = results.map(({ p, ok }) => {
       if (!ok) return `${PROVIDER[p]}: 取得できませんでした`;
-      const list = modelsOf(p)?.models ?? [];
+      const list = (modelsOf(p)?.models ?? []).filter((m) => !m.newer);
       const added = list.filter((m) => !before.get(p).has(m.id)).map((m) => m.label);
       return `${PROVIDER[p]}: ${list.length}件` + (before.get(p).size && added.length ? `（新しく ${added.join('、')}）` : '');
     });
@@ -405,7 +411,8 @@ export function settingsView() {
       row('自動読み取りのAI', null, captureAi.node),
       row('新しい作業に付ける', el('small', {}, '作業に関係する領域のこだわりだけを、最初のメッセージに付けます'), kInject),
       row('記録したこだわり', kNote, kOpen),
-      row('AIと整える', el('small', {}, '指示や要望を渡すと、実行はせずに意図を読み取ってこだわりに反映します'), tuneAi.node, kTune)),
+      row('AIと整える', el('small', {}, '指示や要望を渡すと、実行はせずに意図を読み取ってこだわりに反映します'), tuneAi.node, kTune),
+      row('こだわり診断', kCheckNote, kCheck)),
     group('projects',
       el('div', { class: 'set-head' }, el('span', {}), el('span', { title: 'このワークスペースが何か。音声の依頼をどのワークスペースに振り分けるかを、AIがこれを見て決めます' }, '説明'), el('span', { title: 'この場所を指すほかの呼び方。依頼文の先頭にあると、ここで始まります' }, '別名'), el('span', { title: '新しい作業での承認の任せ方（新しい作業の画面でも切り替えられます）' }, '承認'), el('span', { title: '新しい作業を専用の git worktree で始める（新しい作業の画面でも切り替えられます）' }, 'worktree'), el('span', { title: 'このプロジェクトでの指示から、こだわりを抽出して記録する（全体の設定がオンのときだけ働きます）' }, 'こだわり'), el('span', { title: 'このプロジェクトの新しい作業の最初のメッセージの先頭に付ける文章（全体のデフォルトメッセージの後ろ）' }, 'メッセージ'), el('span', {}, '環境変数')),
       projects, noProjects, addProject),
@@ -451,6 +458,7 @@ export function settingsView() {
       kInject.checked = kset.inject !== false;
       captureAi.set(kset.captureAi ?? { provider: 'claude', model: 'sonnet', effort: 'low' });
       tuneAi.set(kset.tuneAi ?? { provider: 'claude', model: 'sonnet', effort: '' });
+      kCheckNote.textContent = checkupLine(st);
       const ku = knowledgeUsage(st);
       if (ku) {
         const unseen = st.knowledge.entries.filter((e) => !e.seen).length;

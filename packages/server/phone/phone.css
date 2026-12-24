@@ -1,130 +1,311 @@
-/* Orrery on the phone: the same quiet instrument as on the PC, sized for a thumb.
-   Brass = your move. Red = a fault, or something that cannot be taken back. Everything else is ink.
-   What is pressed on every screen (back, stop, done, send) is in the bar at the bottom; everything else is at least 48px tall. */
+/* Orrery on the phone: the same quiet instrument as on the PC, sized for a thumb. What is read has no boxes and no round corners:
+   space and thin lines keep it apart. What is pressed floats over it, of glass (glass.css). Brass = your move. Red = a fault, or
+   something that cannot be taken back. Everything else is ink. What is pressed is at least 44px, seen or not. */
 :root {
   color-scheme: light dark;
-  --bg: #12141d; --raise: #1b1e2b; --ink: #e4e6ee; --ink-2: #9a9fb2; --line: #292d3c;
+  --bg: #12141d; --ink: #e4e6ee; --ink-2: #9a9fb2; --line: #292d3c;
   --acc: #d9b45f; --on-acc: #1b1608; --red: #f07a7a; --on-red: #2a0d0d; --green: #6fca97;
+  /* the same three for words, nearer to ink: letters are thin */
+  --acc-text: color-mix(in srgb, var(--acc) 84%, var(--ink)); --red-text: color-mix(in srgb, var(--red) 74%, var(--ink)); --green-text: color-mix(in srgb, var(--green) 84%, var(--ink));
   --ui: -apple-system, "Hiragino Sans", "BIZ UDPGothic", system-ui, sans-serif;
   --mono: ui-monospace, Menlo, Consolas, monospace;
-  --side: max(16px, env(safe-area-inset-left), env(safe-area-inset-right));
+  --ring: rgb(18 20 29 / .5);
+  --side: max(18px, env(safe-area-inset-left), env(safe-area-inset-right));
+  --low: max(14px, calc(env(safe-area-inset-bottom) - 6px)); /* under the bar */
+  --lost: 0px; /* the word that the PC is not heard takes this much at the top */
 }
+.lined { --lost: 38px; }
 @media (prefers-color-scheme: light) {
   :root {
-    --bg: #f1efea; --raise: #fbfaf7; --ink: #102a43; --ink-2: #55677a; --line: #dcd8cf;
-    --acc: #1f78c8; --on-acc: #fff; --red: #c8363d; --on-red: #fff; --green: #13804c;
+    --bg: #f4f2ed; --ink: #102a43; --ink-2: #51637a; --line: #dcd8cf;
+    --acc: #1f78c8; --on-acc: #fff; --red: #c8363d; --on-red: #fff; --green: #13804c; --ring: rgb(244 242 237 / .6);
   }
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 [hidden] { display: none !important; }
-html { -webkit-text-size-adjust: 100%; }
-body { margin: 0; min-height: 100dvh; display: flex; flex-direction: column; background: var(--bg); color: var(--ink); font: 16px/1.6 var(--ui); padding-top: env(safe-area-inset-top); }
-main { flex: 1; width: 100%; max-width: 640px; margin: 0 auto; padding: 12px var(--side) 32px; }
-button, input, textarea, select { font: inherit; color: inherit; }
-button { min-height: 48px; padding: 8px 16px; border: 1px solid var(--line); border-radius: 10px; background: transparent; touch-action: manipulation; }
-button:active { background: var(--raise); }
+/* The document never scrolls. #app lies over what can be seen (stage.js: --top is out of sight above, --kb is under the
+   keyboard), and only the page in it scrolls. 100cqh is what is left in it: 100dvh would count what the keyboard covers. */
+html { height: 100%; overflow: hidden; -webkit-text-size-adjust: 100%; background: var(--bg); }
+body { position: fixed; inset: 0; margin: 0; overflow: hidden; background: var(--bg); color: var(--ink); font: 16px/1.6 var(--ui); }
+#app { position: absolute; inset: var(--top, 0px) 0 var(--kb, 0px); overflow: clip; container-type: size; }
+#edges { position: absolute; visibility: hidden; padding: env(safe-area-inset-top) 0 var(--low); }
+.pane { position: absolute; inset: 0; overflow: hidden auto; overscroll-behavior: contain; overflow-anchor: none; background: var(--bg); }
+/* It begins under the clock of the phone and ends above the bar (--foot, stage.js). 1px more than there is room for: what cannot
+   scroll hands the finger on, and iOS then pulls at the whole screen. */
+.sheet { min-height: calc(100% + 1px); width: 100%; max-width: 640px; margin: 0 auto; padding: calc(env(safe-area-inset-top) + 12px + var(--lost)) var(--side) calc(var(--foot, calc(var(--low) + 64px)) + 18px); }
+
+button, input, textarea { font: inherit; color: inherit; }
+button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 46px; padding: 8px 18px; border: 0; border-radius: var(--r-cap); background: var(--on-glass); touch-action: manipulation; }
+/* Pressed, this ground gets lighter, and only this one: :where() weighs nothing. Whatever has another ground, or none, stays as it
+   is, or it would show its own round shape where there was none. */
+button:where(:active) { background: color-mix(in srgb, var(--ink) 16%, transparent); }
 button:disabled { opacity: .45; }
-button.go { background: var(--acc); border-color: var(--acc); color: var(--on-acc); font-weight: 700; }
-button.no { color: var(--red); }
-button.sure { background: var(--red); border-color: var(--red); color: var(--on-red); font-weight: 700; }
-button.text { border: 0; padding: 8px 0; color: var(--ink-2); }
+button.go { background: var(--acc); color: var(--on-acc); font-weight: 700; }
+button.no { color: var(--red-text); }
+button.sure { background: var(--red); color: var(--on-red); font-weight: 700; }
+button.text { justify-content: flex-start; width: 100%; padding: 4px 0; background: none; color: var(--ink-2); font-size: 14px; }
+button.ib { flex: none; width: 46px; padding: 0; }
+button.ib:not(.glass) { background: none; }
+button.glass { background: var(--glass); }
+button.glass.go { background: var(--acc); }
 :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 /* 16px at least: iOS zooms the page into anything smaller. */
-textarea, input[type=text], input[type=password], input[type=tel], select { width: 100%; min-height: 48px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--raise); font-size: 16px; }
-textarea { display: block; resize: none; field-sizing: content; max-height: 40dvh; line-height: 1.5; }
-::placeholder { color: var(--ink-2); }
+input[type=text], input[type=password], input[type=tel] { width: 100%; min-height: 48px; padding: 11px 18px; border: 0; border-radius: var(--r-cap); background: var(--on-glass); font-size: 16px; }
+input:is([type=text], [type=password], [type=tel]):focus { outline: 1.5px solid var(--acc); outline-offset: -1.5px; }
+textarea { display: block; resize: none; field-sizing: content; font-size: 16px; line-height: 1.5; }
+::placeholder { color: var(--ink-2); opacity: 1; white-space: nowrap; }
 
-.line { position: sticky; top: env(safe-area-inset-top); z-index: 2; padding: 8px var(--side); background: var(--raise); color: var(--acc); font-size: 14px; text-align: center; }
-.line.bad { color: var(--red); }
+.i { flex: none; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.i.acc { color: var(--acc); } .i.red { color: var(--red); } .i.green { color: var(--green); } .i.dim { color: var(--ink-2); }
+.i.spin, .ib.spin .i { animation: turn 1.6s linear infinite; }
+@keyframes turn { to { transform: rotate(360deg); } }
+
+.line { position: absolute; z-index: 4; top: calc(env(safe-area-inset-top) + 6px); left: 50%; width: max-content; max-width: calc(100% - 24px); padding: 5px 16px; translate: -50% 0; color: var(--acc-text); font-size: 13px; line-height: 20px; text-align: center; border-radius: var(--r-pane); }
+.line.bad { color: var(--red-text); }
 .calm { color: var(--ink-2); }
+.calm.none { margin: 28cqh 0; text-align: center; }
 .small { font-size: 13px; color: var(--ink-2); }
-h1 { margin: 4px 0 2px; font-size: 24px; line-height: 1.35; overflow-wrap: anywhere; }
-h1 span { display: inline-block; margin-right: .6em; }
-h2 { margin: 28px 0 4px; font-size: 14px; font-weight: 600; color: var(--ink-2); }
-h2.yours { color: var(--acc); }
-.err { color: var(--red); font-size: 14px; }
+h1 { margin: 0; font-size: 20px; line-height: 1.4; overflow-wrap: anywhere; }
+h1:focus-visible { outline: none; }
+h2 { display: flex; align-items: center; gap: 6px; margin: 0 0 4px; font-size: 14px; font-weight: 600; }
+.err { color: var(--red-text); font-size: 14px; }
+.err:empty { display: none; }
 
-/* a request: what is asked, the exact thing, and two buttons of the same size */
-.ask { margin: 10px 0 0; padding: 14px; border-radius: 14px; background: var(--raise); border-left: 4px solid var(--acc); overflow-wrap: anywhere; }
-.ask.risk { border-left-color: var(--red); }
-.ask .what { margin: 2px 0 8px; font-size: 18px; font-weight: 700; line-height: 1.4; }
-.ask .what.risk { color: var(--red); }
-.ask pre { max-height: 34dvh; }
+/* a request: what is asked, the exact thing, and its answer. On its page it stands between two lines, over the cards on a pane. */
+.ask { overflow-wrap: anywhere; }
+.sheet .ask { margin: 22px 0; padding: 14px 0 18px; border-block: 1.5px solid var(--acc); }
+.sheet .ask.risk { border-color: var(--red); }
+.ask .what { margin: 0 0 8px; font-size: 18px; font-weight: 700; line-height: 1.4; }
+.ask .what.risk { color: var(--red-text); }
+.ask pre { max-height: 30cqh; }
+.ask .path { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; direction: rtl; text-align: left; }
 .two { display: grid; grid-template-columns: 1fr 1.4fr; gap: 10px; margin-top: 12px; }
 .two.one { grid-template-columns: 1fr; }
-.ask .lead { max-height: 26dvh; overflow: auto; margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--line); font-size: 15px; }
-label.pick { display: flex; gap: 12px; align-items: flex-start; min-height: 48px; padding: 11px 0; border-bottom: 1px solid var(--line); }
+.ask .lead { max-height: 24cqh; overflow: auto; overscroll-behavior: contain; margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--line); font-size: 15px; }
+label.pick { display: flex; gap: 12px; align-items: flex-start; min-height: 46px; padding: 9px 0; border-bottom: 1px solid var(--line); }
 label.pick input { width: 20px; height: 20px; margin: 3px 0 0; flex: none; accent-color: var(--acc); }
-label.pick small { display: block; color: var(--ink-2); }
-.q { margin: 0 0 14px; }
+label.pick small { display: block; color: var(--ink-2); line-height: 1.4; }
+.q { margin: 0 0 12px; }
 .q > b { display: block; }
+.q > input { margin-top: 12px; }
 
-/* a piece of work in a list: the whole row is the button */
-.row { display: block; width: 100%; min-height: 60px; padding: 11px 0; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; text-align: left; }
-.row b { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-weight: 600; line-height: 1.45; }
-.row.new b::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 8px; border-radius: 50%; background: var(--acc); vertical-align: 1px; }
-.row .doing { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 13px/1.5 var(--mono); color: var(--ink-2); }
+/* one page: its name, and what was asked, as quoted */
+header { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 9px; margin-bottom: 16px; }
+header .lamp { padding-top: 4px; }
+header .small { line-height: 1.5; }
+.said { display: block; width: 100%; min-height: 44px; margin: 0 0 18px; padding: 1px 0 1px 14px; border-left: 2px solid var(--line); border-radius: 0; background: none; color: var(--ink-2); text-align: left; font-size: 14px; line-height: 1.55; }
+.said:active { color: var(--ink); }
+.said span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
+.said[aria-expanded=true] span { display: block; }
+.sentfiles { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: -10px 0 18px; padding-left: 14px; border-left: 2px solid var(--line); }
+.sentfiles span { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; overflow-wrap: anywhere; }
+.sentfiles .i { width: 15px; height: 15px; }
 
-/* drawn to the right: done. The row lies over the word; past the point where letting go counts, the word lights up. */
-.swipe { position: relative; overflow: hidden; }
-.swipe .row { position: relative; background: var(--bg); touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; transition: transform .16s ease-out; }
-.swipe .row:active { background: var(--bg); }
-.swipe.moving .row { transition: none; }
-.swipe .under { position: absolute; inset: 0 0 1px; display: flex; align-items: center; padding: 0 16px; background: var(--raise); color: var(--ink-2); font-weight: 700; visibility: hidden; }
-.swipe.moving .under, .swipe .row[style*=translate] { visibility: visible; }
-.swipe.ready .under { background: var(--green); color: var(--bg); }
-.swipe.locked .under { font-size: 14px; }
-@media (prefers-reduced-motion: reduce) { .swipe .row { transition: none; } }
+/* how it is going: its words as they are; what it did between them, and what it does now, in one quiet line each */
+.story { margin-bottom: 14px; border: 0; }
+.story > summary { width: fit-content; min-height: 44px; padding-right: 10px; color: var(--ink-2); font-size: 14px; font-variant-numeric: tabular-nums; }
+.story > summary .i { width: 16px; height: 16px; }
+.story > summary .i:last-child { transition: transform .16s; }
+.story[open] > summary .i:last-child { transform: rotate(180deg); }
+.did { border: 0; margin: 0 0 6px; }
+.did > summary { width: fit-content; min-height: 44px; margin: -6px 0; padding-right: 24px; color: var(--ink-2); font-size: 13px; font-variant-numeric: tabular-nums; }
+.did > summary .i { width: 16px; height: 16px; }
+.did > div { margin: 6px 0 12px; padding-left: 10px; border-left: 1px solid var(--line); }
+.step { border: 0; font: 12px/1.5 var(--mono); }
+div.step, .step summary { display: flex; align-items: center; gap: 8px; min-height: 36px; }
+.step .i { width: 14px; height: 14px; color: var(--ink-2); } .step .i.red { color: var(--red); }
+.step span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.step pre { max-height: 50cqh; font-size: 12px; }
+.now-doing { display: flex; align-items: center; gap: 8px; min-height: 24px; margin-bottom: 14px; color: var(--ink-2); font: 12px/1.6 var(--mono); }
+.now-doing .i { width: 16px; height: 16px; }
+.now-doing span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tale > .md:last-of-type::after { content: attr(data-at); }
+.tale > .md::after, time { display: block; margin: -4px 0 10px; color: var(--ink-2); font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; }
+time:empty { display: none; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
-pre { margin: 0 0 8px; padding: 10px; overflow: auto; border-radius: 8px; background: var(--bg); font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-.diff { white-space: pre; overflow: auto; max-height: 60dvh; }
+.yours { margin: 22px 0; padding-left: 14px; border-left: 2px solid var(--acc); }
+.yours h2 { color: var(--acc-text); }
+.yours ul { margin: 0; padding-left: 1.2em; }
+.sys summary { color: var(--ink-2); font-size: 13px; }
+.sys summary span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sys p { margin: 0 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* what a machine wrote: a band across the page */
+pre { margin: 0 0 12px; padding: 10px 0; overflow: auto; overscroll-behavior-x: contain; border-block: 1px solid var(--line); font: 13px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff { font-size: 12px; white-space: pre; max-height: 60cqh; }
 .diff span { display: block; min-width: max-content; }
-.diff .add { color: var(--green); } .diff .del { color: var(--red); } .diff .hunk { color: var(--ink-2); }
-details { border-bottom: 1px solid var(--line); }
-summary { min-height: 48px; padding: 12px 0; overflow-wrap: anywhere; }
-summary .add { color: var(--green); } summary .del { color: var(--red); }
+.add { color: var(--green-text); } .del { color: var(--red-text); } .diff .hunk { color: var(--ink-2); }
+details { border-top: 1px solid var(--line); }
+summary { display: flex; align-items: center; gap: 8px; min-height: 46px; list-style: none; }
+summary::-webkit-details-marker { display: none; }
 
-.box { margin: 12px 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; }
+.box { margin: 0 0 14px; }
+.sheet .box { padding: 12px 0; border-block: 1px solid var(--line); }
 .box p { margin: 0 0 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.acts { display: flex; gap: 10px; flex-wrap: wrap; }
-.acts button { flex: 1; }
+.acts { display: flex; gap: 10px; margin-top: 12px; }
+.acts button { flex: 1 1 auto; padding: 8px 12px; white-space: nowrap; }
+.pair { display: flex; gap: 10px; }
+.pair button { flex: 1; }
+/* the question before something is put away: in the place of the bar, within reach of the thumb that has just thrown it up */
+.popup { width: min(420px, calc(100vw - 36px)); margin: auto auto var(--low); padding: 0; overflow: hidden; color: var(--ink); overscroll-behavior: contain; }
+.sure .bar { opacity: 0; visibility: hidden; transition: opacity .14s ease-out, visibility 0s .14s; }
+.popup[open] { animation: form .36s cubic-bezier(.2, 1.15, .3, 1); transform-origin: 80% 100%; }
+/* What lies behind it is darker, but not where the clock begins: behind that the phone paints, and that stays as it is (deck.css: #sky). */
+.popup::backdrop { background: linear-gradient(transparent, rgb(0 0 0 / .3) min(160px, 22%)); }
+.popup > div { max-height: calc(100vh - 40px); padding: 20px 20px 18px; overflow: auto; }
+.popup h2 { font-size: 18px; font-weight: 700; outline: none; }
+.popup p { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; margin: 0 0 18px; color: var(--ink-2); overflow-wrap: anywhere; }
 
-/* --kb: how much the keyboard covers (phone.js); iOS lays the page out as if it were not there. */
-.bar { position: sticky; bottom: var(--kb, 0px); z-index: 2; border-top: 1px solid var(--line); background: var(--bg); padding: 10px var(--side) calc(10px + env(safe-area-inset-bottom)); }
-.bar > * { max-width: 608px; margin: 0 auto; }
-.bar button { width: 100%; }
-.bar > button:not(.go) { background: var(--raise); font-weight: 600; }
-.bar .say { display: flex; gap: 10px; align-items: flex-end; }
-.bar .say textarea { flex: 1; }
-.bar .say button { width: auto; flex: none; }
-.bar .small { padding-bottom: 6px; }
-/* back on one side, what is done to the work on the other: not hit for one another */
-.bar .nav { display: flex; justify-content: space-between; gap: 10px; }
-.bar .say + .nav { margin-top: 10px; }
-.bar .nav button { width: auto; min-width: 132px; }
-.bar .nav button:not(.go) { background: var(--raise); }
-.bar .nav .go { flex: 1; }
-.typing .bar .say + .nav { display: none; } /* the keyboard is up: the little room there is goes to the text */
-.told { display: flex; align-items: center; gap: 12px; padding-bottom: 10px; font-size: 14px; }
-.told span { flex: 1; min-width: 0; }
-.told b { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.bar .told button { width: auto; flex: none; color: var(--acc); font-weight: 700; }
+/* The bar floats over the page, never higher than what can be seen: the lists in it give way first, then what is uppermost; the
+   box is always seen. Pulled at, it does not move the screen; between its parts, what lies behind can be pressed. */
+.bar { --least: 18px; --l: max(var(--least), env(safe-area-inset-left)); --r: max(var(--least), env(safe-area-inset-right)); position: absolute; left: 0; right: 0; bottom: 0; z-index: 3; display: flex; flex-direction: column; justify-content: flex-end; gap: 10px; max-height: 100cqh; padding: 10px var(--r) var(--low) var(--l); touch-action: none; pointer-events: none; }
+@media (max-width: 350px) { .bar { --least: 12px; } }
+.typing .bar { --least: 10px; padding-block: 8px; }
+.bar { transition: opacity .22s ease-out; }
+.bar > *, .row > *, .foot > *, .tools > * { pointer-events: auto; }
+.bar > :is(.row, .foot, .tools, .tray) { pointer-events: none; }
+.bar > * { flex: none; width: 100%; max-width: 620px; margin: 0 auto; }
+/* A pane keeps its shape and its edge, and what stands on it scrolls. */
+.bar > :is(.found, .choices, .whither, .panel) { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.roll { min-height: 0; overflow: hidden auto; overscroll-behavior: contain; touch-action: pan-y; }
+/* Glass with words on it that lies over the cards or over a page is more of a pane: they can be read on whatever runs under it. */
+.line, .bar > .note, .home.open :is(.field, .tools > .glass, .file) { background: var(--thick); }
+/* What is read runs under these words, too: a finger goes through them. */
+.bar > .note { pointer-events: none; width: fit-content; max-width: 100%; padding: 8px 16px; border-radius: var(--r-pane); font-size: 13px; white-space: pre-line; word-break: keep-all; overflow-wrap: anywhere; text-wrap: balance; }
+.fault { display: flex; gap: 8px; }
+.row { position: relative; display: flex; align-items: flex-end; gap: 10px; }
+.field { flex: 1; min-width: 0; display: flex; align-items: flex-end; border-radius: 27px; --r-cap: 27px; }
+.field textarea { flex: 1; min-width: 0; min-height: 54px; max-height: 36cqh; padding: 15px 16px 15px 0; border: 0; background: none; outline: none; }
+/* A finger on it pushes the bar, and never pulls at the screen; it scrolls only words that do not fit (composer.js: long). */
+.field textarea { touch-action: none; overscroll-behavior: contain; }
+.field textarea.long:focus { touch-action: pan-y; }
+.field .add { width: 50px; min-height: 54px; color: var(--ink-2); }
+.bar :is(.act, .pages) { width: 54px; min-height: 54px; }
+.bar .act .i, .pages .i { width: 22px; height: 22px; }
+.cannot { flex: 1; min-height: 54px; display: grid; place-items: center; }
+/* something waits there: a dot at the mark, here and at the switch; the ring keeps it apart from bright glass */
+:is(.pages, .todown) > .dot, .tabs button::after { content: ""; position: absolute; top: 6px; left: calc(50% + 9px); width: 8px; height: 8px; border-radius: 50%; background: var(--acc); box-shadow: 0 0 0 2px var(--ring); }
+:is(.pages, .todown) > .dot { top: 11px; left: calc(50% + 6px); }
+.todown > .dot { top: 9px; }
+:is(.pages, .todown)[data-due=""] > .dot, .tabs button[data-due=""]::after { display: none; }
+.pages[data-due=red] > .dot, .tabs button[data-due=red]::after { background: var(--red); }
+.pages[data-due=green] > .dot, .tabs button[data-due=green]::after { background: var(--green); }
+.typing .row .pages { display: none; } /* the keyboard is up: the little room there is goes to the text */
+.todown { position: absolute; right: max(18px, calc(50% - 310px)); bottom: 100%; width: 46px !important; margin: 0; color: var(--acc); }
+.tray { display: flex; gap: 8px; overflow-x: auto; overscroll-behavior: contain; touch-action: pan-x; scrollbar-width: none; padding: 2px; pointer-events: auto !important; }
+.file { flex: none; display: flex; align-items: center; gap: 7px; height: 46px; max-width: 240px; padding-left: 14px; overflow: hidden; font-size: 13px; }
+.file img { width: 30px; height: 30px; margin-left: -6px; border-radius: 50%; object-fit: cover; }
+.file .name-of { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.file .ib { width: 40px; color: var(--ink-2); }
+.file .ib .i { width: 16px; height: 16px; }
+.file progress { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: 3px; appearance: none; border: 0; background: var(--line); }
+.file progress::-webkit-progress-bar { background: var(--line); }
+.file progress::-webkit-progress-value { background: var(--acc); }
+.file.failed { color: var(--red-text); }
+
+/* over the bar of the overview: what belongs to the page in front. It goes while the pages move. */
+.panel { max-height: 52cqh; }
+.panel .roll { padding: 16px 18px 18px; }
+.panel .roll > * + * { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+.panel .box { margin-bottom: 0; }
+.foot { display: flex; align-items: center; gap: 10px; min-height: 46px; max-width: min(620px, calc(var(--card-w, 70vw))); }
+.foot .says { flex: 1; min-width: 0; text-align: center; color: var(--on-sky); }
+.foot > .no { color: var(--ink); } .foot > .no .i { color: var(--red-text); } /* over the sky red is a mark, not a word */
+.foot > button.glass { flex: none; padding: 8px 17px; font-size: 14px; font-weight: 600; }
+.foot .lamp { display: flex; }
+.panel, .foot, .told { transition: opacity .16s ease-out, transform .26s cubic-bezier(.2, .9, .3, 1), visibility 0s; }
+.moving :is(.panel, .foot, .told) { opacity: 0; transform: translateY(10px); visibility: hidden; transition: opacity .12s, transform .2s, visibility 0s .12s; }
+
+/* what can be done with the page in front: it is there when it can be done */
+.home .away { width: 54px; min-height: 54px; margin-left: auto; transition: opacity .2s ease-out, scale .3s cubic-bezier(.3, 1.4, .5, 1), transform .42s cubic-bezier(.3, 1.6, .5, 1), visibility 0s; }
+.home .away.not { opacity: 0; scale: .7; visibility: hidden; transition: opacity .14s, scale .2s, visibility 0s .2s; }
+.home.open .away { display: none; }
+/* the magnifier: it grows into the box where it stands, and the cards behind are only blurred */
+.home .field { flex: 0 1 54px; transition: flex-basis .32s cubic-bezier(.2, .9, .24, 1), transform .42s cubic-bezier(.3, 1.6, .5, 1); overflow: clip; }
+.home.open { pointer-events: auto; } /* pressed between its parts, nothing happens; it closes when what is behind it is pressed */
+.home.open .field { flex-basis: 100%; margin-left: auto; }
+/* What was written has, while the box still grows, the lines it will have when it has grown (50px: +; 64px: the button beside it). */
+.home.open .field textarea { min-width: calc(min(620px, 100cqw - var(--l) - var(--r)) - 114px); animation: heighten .32s cubic-bezier(.2, .9, .24, 1); }
+@keyframes heighten { from { max-height: 54px; } }
+.home .field > :not(.lens) { transition: opacity .16s .06s; }
+.home:not(.open) .field > :not(.lens) { opacity: 0; transition: none; }
+.home:not(.open) .field textarea { position: absolute; inset: 0; max-height: 54px; overflow: hidden; }
+.home:not(.open) .act { display: none; }
+.lens { position: absolute; inset: 0; width: 100%; min-height: 54px; padding: 0; background: none; color: var(--acc); }
+.lens .i { width: 24px; height: 24px; }
+.home.open :is(.foot, .panel, .told) { display: none; }
+.home.asks .act { display: none; }
+
+/* the switch: a lens lies on the mark that counts, and goes where the finger draws it */
+.tabs { --at: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); flex: 1 1 0; min-width: 0; max-width: 204px; height: 54px; padding: 4px; touch-action: none; }
+.tabs > button:first-child::before { content: ""; position: absolute; inset: 0; border-radius: inherit; background: var(--lens); transform: translateX(calc(var(--at) * 100%)); transition: transform .34s cubic-bezier(.25, 1.25, .4, 1), scale .2s; pointer-events: none; }
+.tabs.held > button:first-child::before { scale: 1.08; }
+.tabs.drawn > button:first-child::before { transition: scale .2s; }
+.tabs button { position: relative; flex-direction: column; gap: 0; min-width: 0; padding: 0; background: none; }
+.tabs button[aria-selected=true] { color: var(--on-lens); }
+.tabs span { font-size: 10px; line-height: 13px; font-weight: 700; white-space: nowrap; }
+.tabs button:not([aria-selected=true]) span { display: none; }
+.home .tabs { transition: max-width .32s cubic-bezier(.2, .9, .24, 1), margin .32s, padding .32s, opacity .14s; }
+.home.open .tabs { max-width: 0; margin-right: -10px; padding: 4px 0; opacity: 0; overflow: hidden; }
+
+/* over the open box: where it goes and who does it, what the words find, and the questions they leave open */
+.tools { display: flex; align-items: center; gap: 8px; }
+.tools .chip { min-width: 0; padding: 8px 16px; font-size: 14px; }
+@media (max-width: 350px) { .tools { gap: 6px; } .tools .chip { padding: 8px 11px; } }
+.tools .chip b { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
+.tools .chip .i { width: 18px; height: 18px; color: var(--ink-2); }
+.tools .chip.set .i { color: var(--acc); }
+.tools .chip .small { flex: none; }
+.chip:last-child { flex: none; }
+.gauge { display: flex; align-items: flex-end; gap: 2px; }
+.gauge i { width: 4px; height: 6px; background: color-mix(in srgb, var(--ink) 22%, transparent); }
+.gauge i:nth-child(2) { height: 8px; } .gauge i:nth-child(3) { height: 10px; } .gauge i:nth-child(4) { height: 12px; } .gauge i:nth-child(5) { height: 14px; } .gauge i:nth-child(n+6) { height: 16px; }
+.gauge .on { background: var(--acc); }
+.choices { max-height: 40cqh; }
+.choices .roll { padding: 12px; }
+/* models down, efforts across (ai-grid.css): all of it in view over the keyboard; on a very low screen it scrolls by the names */
+.choices.ai { max-height: calc(100cqh - 160px); }
+.choices.ai .roll { padding: 6px 8px 8px; }
+.typing .choices:not([hidden]) ~ .row textarea { max-height: 78px; } /* two lines while something else is chosen */
+.ag { --ag-row: 44px; --ag-col: 1fr; --ag-dot: 6px; --ag-mark-size: 20px; --ag-mark: var(--acc); --ag-tint: var(--on-glass); --ag-round: var(--r-in); --ag-small: 12px; font-size: 14px; }
+.ag button { font-weight: inherit; }
+@media (max-width: 350px) { .choices.ai .roll { padding: 4px; } .ag { font-size: 13px; } .ag .ag-name { gap: 0; padding-right: 0; } }
+.options { display: flex; flex-wrap: wrap; gap: 8px; }
+.options button { min-width: 46px; min-height: 44px; padding: 4px 15px; font-size: 14px; color: var(--ink-2); }
+.options button[aria-checked=true] { color: var(--ink); font-weight: 700; box-shadow: inset 0 0 0 1.5px var(--acc); }
+.answers.all { max-height: 46cqh; }
+.found button, .answers button, .answers .wait { display: flex; justify-content: flex-start; gap: 10px; width: 100%; min-height: 50px; padding: 6px 18px; border-radius: 0; background: none; text-align: left; }
+.found button + button, .answers > * { border-top: 1px solid var(--line); }
+.answers .wait { align-items: center; }
+.found b, .whither b { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
+.found .small { flex: none; }
+.answers button .i { color: var(--ink-2); } .answers button .i:first-child { color: var(--acc); }
+.answers .found-folder b { flex: 0 1 auto; } .answers .found-folder .small { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.answers .more { justify-content: center; color: var(--ink-2); font-size: 14px; }
+.answers .more .i:last-child { width: 16px; color: var(--ink-2); }
+.whither .run { flex: none; height: 2px; background: var(--acc); transform-origin: left; animation: run-out 10s linear forwards; }
+@keyframes run-out { to { transform: scaleX(0); } }
+.whither .head { flex: none; display: flex; align-items: center; gap: 2px; padding: 4px 18px 4px 6px; }
+.whither .head button { width: 46px; min-height: 46px; padding: 0; background: none; }
+@media (prefers-reduced-motion: reduce) { .tabs, .tabs *, .story .i, .home .field, .home .field > *, .panel, .foot, .told { transition: none !important; } .home.open .field textarea { animation: none; } .tabs > button:first-child::before { transition: none; } .i.spin, .ib.spin .i { animation-duration: 6s; } .popup[open] { animation: none; } }
+
 .code { font: 600 30px/1.2 var(--mono) !important; letter-spacing: .12em; text-align: center; }
 
-.md { overflow-wrap: anywhere; line-height: 1.7; }
+.md { overflow-wrap: anywhere; line-height: 1.75; }
 .md > :first-child { margin-top: 0; }
-.md p { margin: 0 0 10px; }
-.md h3, .md h4, .md h5, .md h6 { margin: 18px 0 6px; font-size: 1em; line-height: 1.45; }
-.md .h1 { font-size: 1.2em; } .md .h2 { font-size: 1.1em; }
-.md ul, .md ol { margin: 0 0 10px; padding-left: 1.4em; }
+.md p { margin: 0 0 12px; }
+.md h3, .md h4, .md h5, .md h6 { margin: 24px 0 6px; font-size: 1em; line-height: 1.45; }
+.md .h1 { font-size: 1.24em; } .md .h2 { font-size: 1.12em; }
+.md ul, .md ol { margin: 0 0 12px; padding-left: 1.4em; }
 .md li > p { margin: 0; }
-.md pre { background: var(--raise); }
-.md code { padding: 1px 4px; border-radius: 4px; background: var(--raise); font: .88em var(--mono); }
-.md blockquote { margin: 0 0 10px; padding-left: 12px; border-left: 3px solid var(--line); color: var(--ink-2); }
+.md code { color: color-mix(in srgb, var(--ink) 84%, var(--acc)); font: .9em var(--mono); }
+.md blockquote { margin: 0 0 12px; padding-left: 14px; border-left: 2px solid var(--line); color: var(--ink-2); }
 .md hr { border: 0; border-top: 1px solid var(--line); }
-.md a { color: var(--acc); }
-.md .wide { overflow-x: auto; margin: 0 0 10px; }
+.md a { color: var(--acc-text); }
+.md .wide { overflow-x: auto; overscroll-behavior-x: contain; margin: 0 0 14px; }
 .md table { border-collapse: collapse; font-size: 14px; }
-.md th, .md td { padding: 5px 9px; border: 1px solid var(--line); text-align: left; vertical-align: top; min-width: 5em; }
-main textarea { min-height: 130px; margin-top: 10px; }
-label.pick + select { margin-top: 12px; }
+.md th, .md td { padding: 7px 18px 7px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; min-width: 4.5em; }
+.md th { color: var(--ink-2); font-weight: 600; }
+.md tr:last-child > td { border-bottom: 0; }
+.md pre code { color: inherit; font-size: inherit; }

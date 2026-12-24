@@ -5,6 +5,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { aliasToLearn, foldName, mentionedPlaces, readPlace, type Place, type PlaceReading } from '#core';
+import type { PlaceGuessInput } from '../../../provider-shared/src/place-plan.ts';
 import type { Assistant } from './assistant.ts';
 import { HttpError } from './errors.ts';
 import { PlaceHistory } from './place-history.ts';
@@ -77,6 +78,16 @@ export class Routing {
     return { ...r, candidates: ids.slice(0, FROM_HISTORY) };
   }
 
+  /** Every workspace as the helper model is told of it. */
+  briefs(): PlaceGuessInput['projects'] {
+    const { state } = this.rt.core;
+    const sessions = [...state.sessions.values()].sort((a, b) => b.createdAt - a.createdAt);
+    return [...state.projects.values()].map((p) => ({
+      id: p.id, name: p.name, path: p.rootPath, description: p.description ?? '', aliases: p.aliases ?? [],
+      recent: sessions.filter((s) => s.projectId === p.id && !s.scheduleId).slice(0, 10).map((s) => state.tasks.get(s.taskId)?.title ?? '').filter(Boolean),
+    }));
+  }
+
   /**
    * The helper model's opinion on a request whose words do not say where it goes: workspaces to offer besides those
    * in `shown`, and the words it took for a name. Never fails: without an answer, past requests fill the rest.
@@ -86,12 +97,7 @@ export class Routing {
     if (!text) throw new HttpError(400, '依頼が空です');
     const { state } = this.rt.core;
     const shown = (Array.isArray(input.shown) ? input.shown.map(String) : []).filter((id) => state.projects.has(id)).slice(0, OFFERED);
-    const sessions = [...state.sessions.values()].sort((a, b) => b.createdAt - a.createdAt);
-    const projects = [...state.projects.values()].map((p) => ({
-      id: p.id, name: p.name, path: p.rootPath, description: p.description ?? '', aliases: p.aliases ?? [],
-      recent: sessions.filter((s) => s.projectId === p.id && !s.scheduleId).slice(0, 10).map((s) => state.tasks.get(s.taskId)?.title ?? '').filter(Boolean),
-    }));
-    const guess = await this.assistant.guessPlace({ text, projects }, { ...state.settings.voice.plannerAi }).catch(() => null);
+    const guess = await this.assistant.guessPlace({ text, projects: this.briefs() }, { ...state.settings.voice.plannerAi }).catch(() => null);
     const more = [...(guess?.projectIds ?? []), ...this.rank(text, this.places())];
     return { candidates: [...new Set([...shown, ...more])].slice(0, OFFERED), said: guess?.said ?? '' };
   }

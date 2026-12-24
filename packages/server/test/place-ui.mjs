@@ -3,7 +3,7 @@
 // Run: npm run test:place-ui       Screenshots go under .control-room/place-ui-*/.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, session } from 'electron';
@@ -35,6 +35,9 @@ Accounts.prototype.refreshLimits = async () => [];
 Accounts.prototype.listModels = async (provider) => MODELS[provider];
 Accounts.prototype.view = () => ({ claude: { loggedIn: true, plan: null, loginInProgress: false, error: null }, codex: { loggedIn: true, plan: null, loginInProgress: false, error: null } });
 Assistant.prototype.queue = () => {};
+let foundFolder = null;
+let folderGuess = {};
+Assistant.prototype.findFolder = async () => { await sleep(900); return { folders: foundFolder ? [foundFolder] : [], sure: false, make: null, ...folderGuess }; };
 let guess = null;
 Assistant.prototype.guessPlace = async () => { await sleep(500); return guess; };
 let SAID = '';
@@ -90,7 +93,9 @@ async function verify() {
       git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'first');
       return d;
     };
-    control = new App({ dbPath: join(out, 'test.sqlite'), speech });
+    control = new App({ dbPath: join(out, 'test.sqlite'), speech, workRoots: () => [{ path: join(out, 'disk'), skip: [] }], pickFolder: async () => join(out, 'disk', 'recipes') });
+    mkdirSync(join(out, 'disk'));
+    for (const n of ['disk/diarybox', 'disk/kakeibo', 'disk/recipes', 'disk/voicebook', 'disk/herbarium', 'disk/birdsong']) folder(n);
     const [orrery, komeshi, tsuzuri, report] = [['orrery', 'Orrery（エディタ）'], ['komeshi', '株式会社Komeshi'], ['video', 'Tsuzuri（動画）'], ['report', '授業課題']].map(([n, name]) => control.addProject(folder(n), name));
     control.setProjectOptions(komeshi, { approvalMode: 'ask' });
     control.setSettings({ maxConcurrent: 20, minFreeMemoryMB: 0 });
@@ -148,7 +153,7 @@ async function verify() {
     assert.equal(at(1), 'komeshi');
 
     // A misheard name: asked, the likeliest first; the pick is remembered, and the same words then need no question.
-    guess = { projectIds: [report], said: 'orally' };
+    folderGuess = { projectIds: [report], said: 'orally' };
     await send('orallyの設定画面を直して');
     await until(() => has('.dep.asking'), 'the question');
     assert.equal(await text('.dep.asking [data-place]'), 'Orrery（エディタ）');
@@ -301,6 +306,102 @@ async function verify() {
     await run(`document.querySelector('#set-voice').scrollIntoView()`);
     await sleep(300);
     await shot('15-settings-voice');
+
+    // It fits no workspace. A folder of this computer named outright: it goes there, and that becomes a workspace.
+    await run('location.hash = "#/new"');
+    await until(() => has('form.new textarea'), 'home');
+    const count = () => control.core.state.projects.size;
+    await send('diaryboxで、記録の画面を直して');
+    await until(() => has('.dep.leaving'), 'the slip for the folder');
+    assert.match(await text('.dep.leaving'), /diaryboxを追加して始めます/);
+    assert.equal(count(), 4, 'nothing is added yet');
+    await sleep(300);
+    await shot('16-folder-leaving');
+    await until(() => started.length === 11, 'the start in the folder');
+    assert.equal(at(10), 'diarybox');
+    assert.equal(count(), 5);
+    await until(async () => /diarybox をワークスペースに追加しました/.test(await run('[...document.querySelectorAll(".notice")].map((n) => n.textContent).join()')), 'the notice');
+    await sleep(300);
+    await shot('17-folder-added');
+    // Found by the helper: offered beside the others, which stay where they are; one press adds it and starts.
+    foundFolder = join(out, 'disk', 'kakeibo');
+    await send('家計簿アプリの合計がずれるので直して');
+    await until(() => has('.dep.asking'), 'the question');
+    const first = () => run('(() => { const r = document.querySelector(".dep.asking [data-place]").getBoundingClientRect(); return [r.left, r.right]; })()');
+    const stood = await first();
+    await until(() => has('.dep.asking .found-folder'), 'the folder that was found');
+    await until(async () => !(await has('.dep-more')), 'the end of the search');
+    assert.deepEqual(await first(), stood);
+    await shot('18-folder-found');
+    win.setSize(520, 860);
+    await sleep(300);
+    assert.equal(await run('document.documentElement.scrollWidth <= innerWidth'), true, 'no horizontal overflow');
+    await shot('19-folder-found-narrow');
+    win.setSize(1280, 860);
+    await sleep(300);
+    assert.equal(count(), 5);
+    await click('.dep.asking .found-folder');
+    await until(() => started.length === 12, 'the start in the folder found');
+    assert.equal(at(11), 'kakeibo');
+    assert.equal(count(), 6);
+    // None found: the folder is opened by hand, from the same slip.
+    foundFolder = null;
+    await send('夕飯の献立を考えて');
+    await until(() => has('.dep.asking'), 'the question');
+    await click('.dep.asking button', 'ほか');
+    await until(() => has('.menu:popover-open'), 'the workspaces');
+    await shot('20-other-menu');
+    await click('.menu:popover-open .menu-item', '別のフォルダを開く');
+    await until(() => started.length === 13, 'the start in the folder picked');
+    assert.equal(at(12), 'recipes');
+    // By voice, the same.
+    foundFolder = join(out, 'disk', 'voicebook');
+    await run('document.querySelector("form.new textarea").blur()');
+    await speak('声の本の目次を直して', [{ prompt: '声の本の目次を直して' }]);
+    await until(() => has('.vt-ask .found-folder'), 'the folder, in the voice layer');
+    await sleep(400);
+    await shot('21-voice-folder');
+    await click('.vt-ask .found-folder');
+    await until(() => started.length === 14, 'the start');
+    assert.equal(at(13), 'voicebook');
+
+    // The helper is sure: it goes there by itself after a moment, and that can be stopped.
+    folderGuess = { sure: true };
+    foundFolder = join(out, 'disk', 'herbarium');
+    await run('location.hash = "#/new"');
+    await until(() => has('form.new textarea'), 'home');
+    await send('押し花の図鑑アプリの検索を直して');
+    await until(() => has('.dep.leaving'), 'the slip for the folder the helper is sure of');
+    assert.match(await text('.dep.leaving'), /herbariumを追加して始めます/);
+    assert.equal(await run('getComputedStyle(document.querySelector(".dep-run")).animationDuration'), '10s');
+    const had = count();
+    await sleep(300);
+    await shot('22-found-leaving');
+    await until(() => started.length === 15, 'the start by itself');
+    assert.equal(at(14), 'herbarium');
+    assert.equal(count(), had + 1);
+    // By voice, the same.
+    foundFolder = join(out, 'disk', 'birdsong');
+    await run('document.querySelector("form.new textarea").blur()');
+    await speak('鳥の声の図鑑を直して', [{ prompt: '鳥の声の図鑑を直して' }]);
+    await until(() => has('.v-leaving'), 'the voice plan about to start');
+    await sleep(400);
+    await shot('23-voice-found-leaving');
+    await until(() => started.length === 16, 'the start by itself, by voice');
+    assert.equal(at(15), 'birdsong');
+    // Something new: a folder is made for it when it is pressed.
+    foundFolder = null;
+    folderGuess = { make: { parent: join(out, 'disk'), name: '観葉植物ノート' } };
+    await send('観葉植物の水やりを記録するアプリを作って');
+    await until(() => has('.dep.asking .found-folder'), 'the folder to be made');
+    assert.match(await text('.dep.asking .found-folder'), /観葉植物ノート.*新しく作る/);
+    await until(async () => !(await has('.dep-more')), 'the end of the search');
+    await shot('24-make');
+    assert.equal(existsSync(join(out, 'disk', '観葉植物ノート')), false);
+    await click('.dep.asking .found-folder');
+    await until(() => started.length === 17, 'the start in the new folder');
+    assert.equal(at(16), '観葉植物ノート');
+    folderGuess = {};
 
     const placed = control.store.readPlacements();
     assert.equal(placed.filter((p) => p.by !== 'manual').length, started.length - 1);

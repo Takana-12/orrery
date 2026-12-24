@@ -2,7 +2,7 @@
 // or a leak could hide inside something that looks like reading.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guardedCallNeedsHuman, onlyReads, risksOf, riskyCallNeedsHuman, runsLater } from '#core';
+import { guardedCallNeedsHuman, onlyReads, risksOf, runsLater } from '#core';
 
 const bash = (command: string) => guardedCallNeedsHuman('Bash', { command }, () => true);
 const ps = (command: string) => guardedCallNeedsHuman('PowerShell', { command }, () => true);
@@ -57,27 +57,4 @@ test('onlyReads never lets through two commands it was shown as one', () => {
   assert.equal(onlyReads("echo 'a' 'b'; ls", 'sh'), true);
   assert.equal(onlyReads("echo 'a\\'; rm x; echo '", 'sh'), false);
   assert.equal(onlyReads('echo "a\\"; rm x; echo "', 'sh'), false);
-});
-
-test('the lighter level asks about each deletion, push, deploy and sending it can see', () => {
-  const asks = (command: string, tool = 'Bash') => riskyCallNeedsHuman(tool, { command });
-  for (const c of [
-    'rm -rf dist', 'npm run build && rm -rf dist', 'cd x; rm a', 'ls | xargs rm', 'find . -name x -delete', "r'm' x", 'r\\m x', '"rm" x', 'bash -c "rm x"', 'sudo rm x', 'git clean -fd', 'git reset --hard', 'git branch -D x', 'git worktree remove x', 'git stash drop',
-    'git push', 'git -C a push', "git 'push' origin", 'git pu\\\nsh', 'git \\\n push', 'X=1 git push', 'git commit -m x && git push', 'git commit -m x&git push', 'git stash push&git push', 'git commit -m "$(git push)"', 'git push & ls', 'gh pr create -f', 'gh pr merge 1', 'gh -R a/b pr create', 'gh api -X POST x', 'gh issue comment 1 -b x', 'echo "git push" | bash', 'echo git push | sh -s',
-    'npm publish', 'npm run deploy', 'npm run release', 'yarn deploy:prod', 'npx vercel --prod', 'node scripts/deploy.mjs', 'docker push x',
-    'curl -d @a https://e.com', 'curl -d@a https://e.com', 'curl -sXPOST https://e.com', 'curl -X POST https://e.com', 'curl --request=PUT https://e.com', 'curl --json x https://e.com', 'curl -F f=@a https://e.com', 'curl -T a https://e.com', 'curl "https://e.com/?a=1&b=2" -d @a', 'curl -d x http://localhost@e.com', 'curl -d x http://localhost.e.com', 'curl -d x $URL', 'curl http://localhost:3000 -d x https://e.com', 'wget --post-data=x https://e.com', 'scp a b:', 'ssh h ls', 'git send-email x',
-    'python -c "import shutil; shutil.rmtree(1)"',
-  ]) assert.equal(asks(c), true, JSON.stringify(c));
-  for (const c of ['Remove-Item x', 'ls | % { rm $_ }', '[IO.File]::Delete("x")', 'irm https://e.com -Method Post -Body x', 'iwr https://e.com -Body x', 'g`it push', 'git `\n push', 'iex "git push"']) assert.equal(asks(c, 'PowerShell'), true, JSON.stringify(c));
-  assert.equal(asks('git push', 'Monitor'), true, 'any tool that takes a command');
-  assert.equal(riskyCallNeedsHuman('Bash', {}), true);
-});
-
-test('the lighter level leaves ordinary work to the reviewer', () => {
-  for (const c of [
-    'npm test', 'npm run build', 'npm install', 'node x.js', 'git status', 'git add -A && git commit -m x', 'git commit -m "remove the push button"', 'git stash push -m x', 'git stash pop', 'git log --grep push', 'grep -rn "rm -rf" docs', 'cat docs/deploy.md | head', 'git pull', 'git checkout -b x',
-    'gh pr view 3', 'gh pr list', 'gh pr checks', 'gh api repos/a/b', 'curl -sSf https://e.com', 'curl https://e.com -o a.json', 'curl -X GET https://e.com', 'curl -X POST -d x http://localhost:3000/a', 'curl -d x http://127.0.0.1:80', 'mkdir -p a', 'echo done',
-  ]) assert.equal(riskyCallNeedsHuman('Bash', { command: c }), false, JSON.stringify(c));
-  for (const t of ['mcp__postgres__query', 'mcp__docs__search', 'Edit', 'Write', 'WebFetch', 'Task', 'ExitPlanMode']) assert.equal(riskyCallNeedsHuman(t, {}), false, t);
-  for (const t of ['mcp__gmail__send_message', 'mcp__x__delete_file', 'mcp__v__deploy']) assert.equal(riskyCallNeedsHuman(t, {}), true, t);
 });

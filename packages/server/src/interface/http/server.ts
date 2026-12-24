@@ -3,11 +3,13 @@
 // and every /api call must carry the per-start token. No CORS headers are ever sent.
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, normalize, sep } from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
 import type { App } from '../../app.ts';
 import { HttpError } from '../../application/errors.ts';
+import { answerMcp } from '../mcp/server.ts';
 import { json, readBody, readBytes } from './io.ts';
 import { ROUTES, Reply, stateOf } from './routes.ts';
 import type { AppUpdater, Route } from './routes.ts';
@@ -93,6 +95,8 @@ export function startHttp(opts: HttpOptions): Promise<Server> {
         });
         return void res.end(readFileSync(asset.file));
       }
+      // The agents' own entrance, with their own keys.
+      if (path === '/mcp') return await answerMcp(app.agentTools, req, res);
       if (!path.startsWith('/api/')) return json(res, 404, { error: 'not found' });
       if (!tokenOk(req)) return json(res, 401, { error: 'トークンが違います。起動時に表示されたURLから開き直してください。' });
 
@@ -131,10 +135,14 @@ export function startHttp(opts: HttpOptions): Promise<Server> {
   });
 
   server.on('close', () => {
+    app.agentTools.attach(null);
     for (const s of streams) s.end();
   });
   return new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(port, '127.0.0.1', () => resolve(server));
+    server.listen(port, '127.0.0.1', () => {
+      app.agentTools.attach(`http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`);
+      resolve(server);
+    });
   });
 }

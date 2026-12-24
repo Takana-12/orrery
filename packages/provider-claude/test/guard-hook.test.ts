@@ -25,15 +25,6 @@ test('the hook asks only while the work is guarded, and is asked again at every 
 test('a call that cannot be judged is asked about', async () => {
   const hook = guardHook(() => 'strict', [process.cwd()]);
   assert.equal(await decision(hook, 'Write', { file_path: 'a\0b' }), 'ask');
-  assert.equal(await decision(guardHook(() => 'risky', [process.cwd()]), 'Bash', null), 'ask');
-});
-
-test('the lighter level leaves everything but deletions, pushes, deploys and sending to the usual rules', async () => {
-  const hook = guardHook(() => 'risky', [process.cwd()]);
-  assert.equal(await decision(hook, 'Bash', { command: 'npm test' }), null);
-  assert.equal(await decision(hook, 'Write', { file_path: join(tmpdir(), 'x.ts') }), null);
-  assert.equal(await decision(hook, 'Bash', { command: 'npm test && git push' }), 'ask');
-  assert.equal(await decision(hook, 'mcp__gmail__send_message', {}), 'ask');
 });
 
 test('inside means really inside: links, .. and folders that only start the same are followed out', () => {

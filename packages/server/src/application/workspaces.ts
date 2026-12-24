@@ -60,12 +60,6 @@ export class Workspaces {
     return w ? { path: w.path, branch: w.branch, removed: w.removedAt !== null, keptBranch: w.keptBranch } : null;
   }
 
-  /** The commit the work's own folder was started from: everything since is the work's. Null when it has no folder of its own. */
-  baseOf(sessionId: string): string | null {
-    const w = this.wt.get(sessionId);
-    return w && w.removedAt === null ? w.base : null;
-  }
-
   /** Remove the session's worktree. Failures are recorded and retried at the next start; they never block putting work away. */
   remove(sessionId: string): Promise<void> {
     const w = this.wt.get(sessionId);

@@ -114,6 +114,8 @@ export class SqliteStore implements EventStore {
     `);
     const has = this.db.prepare("SELECT 1 FROM pragma_table_info('guarded_sessions') WHERE name = 'level'").get();
     if (!has) this.db.exec("ALTER TABLE guarded_sessions ADD COLUMN level TEXT NOT NULL DEFAULT 'strict'");
+    // Up to v0.17 there was a lighter level (deletions, pushes and sending asked about). Such work follows its own setting now.
+    this.db.exec("DELETE FROM guarded_sessions WHERE level = 'risky'");
   }
 
   savePlacement(p: { sessionId: string }): void {
@@ -166,8 +168,7 @@ export class SqliteStore implements EventStore {
   }
 
   readGuarded(): { id: string; level: GuardLevel }[] {
-    // Anything but the known lighter word is the strict one.
-    return (this.db.prepare('SELECT session_id AS id, level FROM guarded_sessions').all() as unknown as { id: string; level: string }[]).map((r) => ({ id: r.id, level: r.level === 'risky' ? 'risky' : 'strict' }));
+    return (this.db.prepare('SELECT session_id AS id FROM guarded_sessions').all() as unknown as { id: string }[]).map((r) => ({ id: r.id, level: 'strict' }));
   }
 
   setGuarded(sessionId: string, level: GuardLevel | null): void {
@@ -264,6 +265,16 @@ export class SqliteStore implements EventStore {
     return (row?.text ?? '').slice(0, maxChars);
   }
 
+  /** Where in the record that request stands (0: nothing was said yet). */
+  lastRequestSeq(sessionId: string): number {
+    return (this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM transcript WHERE session_id = ? AND role = 'user'").get(sessionId) as unknown as { seq: number }).seq;
+  }
+
+  /** One entry of the record, if it belongs to this session. */
+  transcriptEntry(sessionId: string, seq: number): TranscriptEntry | null {
+    return (this.db.prepare('SELECT seq, at, role, text FROM transcript WHERE session_id = ? AND seq = ?').get(sessionId, seq) as unknown as TranscriptEntry | undefined) ?? null;
+  }
+
   turnReplies(sessionId: string, maxChars = 8000): string {
     const last = this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM transcript WHERE session_id = ? AND role = 'user'").get(sessionId) as unknown as { seq: number };
     const rows = this.db.prepare("SELECT text FROM transcript WHERE session_id = ? AND role = 'assistant' AND seq > ? ORDER BY seq DESC LIMIT 40").all(sessionId, last.seq) as unknown as { text: string }[];
@@ -295,6 +306,12 @@ export class SqliteStore implements EventStore {
   agentWrote(sessionId: string, needle: string): boolean {
     const r = this.db.prepare("SELECT 1 AS x FROM transcript WHERE session_id = ? AND role = 'assistant' AND instr(text, ?) > 0 LIMIT 1").get(sessionId, needle);
     return !!r;
+  }
+
+  /** When the agent last wrote something that contains `needle`, or null. */
+  agentWroteAt(sessionId: string, needle: string): number | null {
+    const r = this.db.prepare("SELECT at FROM transcript WHERE session_id = ? AND role = 'assistant' AND instr(text, ?) > 0 ORDER BY seq DESC LIMIT 1").get(sessionId, needle) as unknown as { at: number } | undefined;
+    return r?.at ?? null;
   }
 
   /** The latest thing the agent wrote in this session that contains `needle`, or null. */

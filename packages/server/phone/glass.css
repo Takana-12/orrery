@@ -1,0 +1,73 @@
+/* What is pressed is of glass, and floats over what is read: the bar, what grows out of it, and nothing on the page itself.
+   Glass is told by the light it catches at its upper and lower edge, by a thin dark line at its sides, and by what shines
+   through it, blurred. It is never laid on other glass: what stands on a pane has a plain ground. One round shape for what is
+   pressed (--r-cap), one for a pane (--r-pane), and a pane's parts follow its corner (--r-in). */
+:root {
+  --r-cap: 999px; --r-pane: 28px; --r-in: calc(var(--r-pane) - 8px);
+  --glass: rgb(255 255 255 / .115); --thick: rgb(38 42 57 / .78); --on-glass: rgb(255 255 255 / .08); --lens: rgb(255 255 255 / .13); --on-lens: #fff;
+  --rim-top: rgb(255 255 255 / .5); --rim-side: rgb(255 255 255 / .06); --rim-low: rgb(255 255 255 / .26);
+  --inner: inset 0 7px 9px -7px rgb(255 255 255 / .28), inset 0 -7px 9px -7px rgb(255 255 255 / .13);
+  --hair: rgb(0 0 0 / .5); --drop: 0 12px 32px rgb(0 0 0 / .34), 0 2px 7px rgb(0 0 0 / .22); --glow: rgb(255 255 255 / .3);
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --glass: rgb(255 255 255 / .5); --thick: rgb(252 251 248 / .8); --on-glass: rgb(16 42 67 / .07); --lens: rgb(16 42 67 / .09); --on-lens: #102a43;
+    --rim-top: rgb(255 255 255 / .95); --rim-side: rgb(255 255 255 / .25); --rim-low: rgb(255 255 255 / .9);
+    --inner: inset 0 7px 10px -7px rgb(16 42 67 / .06), inset 0 -8px 10px -7px rgb(255 255 255 / .9);
+    --hair: rgb(16 42 67 / .2); --drop: 0 10px 28px rgb(16 42 67 / .13), 0 1px 5px rgb(16 42 67 / .08); --glow: rgb(255 255 255 / .9);
+  }
+}
+.glass {
+  position: relative; border: 0; border-radius: var(--r-cap); background: var(--glass);
+  -webkit-backdrop-filter: blur(16px) saturate(1.7); backdrop-filter: blur(16px) saturate(1.7);
+  box-shadow: var(--inner), 0 0 0 .5px var(--hair), var(--drop);
+  transition: transform .42s cubic-bezier(.3, 1.6, .5, 1);
+}
+.glass::before, .glass::after { content: ""; position: absolute; inset: 0; z-index: 1; border-radius: inherit; pointer-events: none; }
+/* the edge: bright above and below, hardly there at the sides */
+.glass::before {
+  padding: 1px; background: linear-gradient(var(--rim-top), var(--rim-side) 32%, var(--rim-side) 66%, var(--rim-low));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+/* the light that comes from the finger */
+.glass::after { opacity: 0; background: radial-gradient(110px circle at var(--gx, 50%) var(--gy, 50%), var(--glow), transparent 72%); transition: opacity .5s ease-out; }
+.glass.lit { transform: scale(1.055); transition-duration: .16s; }
+.glass.lit::after { opacity: 1; transition-duration: .05s; }
+.field.glass.lit, .chip.glass.lit { transform: scale(1.015); }
+/* a pane: more of it, so less shines through what is to be read on it */
+.glass.thick { border-radius: var(--r-pane); background: var(--thick); -webkit-backdrop-filter: blur(28px) saturate(1.8); backdrop-filter: blur(28px) saturate(1.8); }
+.glass.thick::before { background: linear-gradient(var(--rim-top), var(--rim-side) 26px, var(--rim-side) calc(100% - 26px), var(--rim-low)); }
+.glass.thick::after { display: none; }
+/* the one thing that is to be done is coloured, and flat but for its edge */
+.glass.go { --inner: 0 0 transparent; --rim-top: rgb(255 255 255 / .5); --rim-side: transparent; --rim-low: rgb(255 255 255 / .22); background: var(--acc); color: var(--on-acc); }
+/* what is written in, and what is opened, has an edge of that colour */
+.field:focus-within::before, .chip[aria-expanded=true]::before { padding: 0; background: none; -webkit-mask: none; mask: none; box-shadow: inset 0 0 0 1.5px var(--acc); }
+
+/* It takes its shape where it stands, instead of only becoming visible. */
+.panel:not([hidden]), .choices:not([hidden]), .whither:not([hidden]), .found:not([hidden]) { animation: form .34s cubic-bezier(.2, 1.1, .3, 1); transform-origin: 50% 100%; }
+@keyframes form { from { opacity: 0; transform: translateY(14px) scale(.94); } }
+
+/* What runs under the bar, or under the clock, softens before it gets there. */
+.edge { position: absolute; left: 0; right: 0; z-index: 2; pointer-events: none; opacity: 0; transition: opacity .2s; }
+.paged .edge, .lifted .edge.high { opacity: 1; }
+.edge.low { bottom: 0; height: calc(var(--foot, 100px) + 22px); background: linear-gradient(to top, var(--bg) 8%, transparent); -webkit-backdrop-filter: blur(5px); backdrop-filter: blur(5px); -webkit-mask-image: linear-gradient(to top, #000 52%, transparent); mask-image: linear-gradient(to top, #000 52%, transparent); }
+.edge.high { top: 0; height: calc(env(safe-area-inset-top) + 14px); background: linear-gradient(var(--bg) 40%, transparent); }
+
+/* Wished for by some: less to see through, clearer edges, and nothing that flies about. */
+@media (prefers-reduced-transparency: reduce) {
+  :root { --glass: #2a2e3d; --thick: #242836; }
+  .glass, .glass.thick, .edge.low { -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+@media (prefers-reduced-transparency: reduce) and (prefers-color-scheme: light) { :root { --glass: #fff; --thick: #fdfcfa; } }
+@media (prefers-contrast: more) {
+  :root { --glass: #1b1e2b; --thick: #1b1e2b; --hair: #fff; --ink-2: #c6cad8; }
+  .glass { box-shadow: 0 0 0 1px var(--hair); }
+  .glass::before { display: none; }
+}
+@media (prefers-contrast: more) and (prefers-color-scheme: light) { :root { --glass: #fff; --thick: #fff; --hair: #102a43; --ink-2: #33475b; } }
+@media (prefers-reduced-motion: reduce) {
+  .glass, .glass::after { transition: none; }
+  .glass.lit { transform: none; }
+  .panel, .choices, .whither, .found { animation: none !important; }
+}

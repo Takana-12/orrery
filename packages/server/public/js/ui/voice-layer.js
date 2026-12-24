@@ -7,12 +7,13 @@
 // Opened on a piece of work's screen, what is said is a reply to it. (The microphone chip of a text box does not open
 // this layer: it writes what is said straight into its box, ui/dictate.js.)
 import { isSendKey } from '../logic/send-key.js';
-import { departWait } from '../logic/departures.js';
+import { spot } from '../logic/folders.js';
 import { store } from '../logic/store.js';
 import { beginVoice, cancelVoice, confirmVoice, coolVoice, dropVoiceTask, endVoice, holdVoice, setVoicePrompt, setVoiceTask, voiceAsks, voiceLevel, voiceReplyTargets, voiceToBox, warmVoice } from '../logic/voice.js';
 import { aiPicker } from './ai-picker.js';
 import { $, el, put, sync } from './dom.js';
 import { icon } from './icons.js';
+import { folderButton } from './departures.js';
 import { multiPicker, picker } from './menu.js';
 import { go, route } from './shell.js';
 import { wordFor } from './vocabulary.js';
@@ -229,12 +230,14 @@ function taskRow(t) {
   });
   const projects = store.state.projects.filter((p) => !p.pending);
   // Workspaces tick on and off as in the new-work box: the first ticked is the main one, the rest go along with it.
-  const where = !reply && multiPicker({ ic: 'folder', label: 'ワークスペース', empty: 'どこの作業？', value: [t.projectId, ...(t.extraProjectIds ?? [])].filter(Boolean), options: projects.map((p) => ({ value: p.id, label: p.name, sub: p.rootPath })),
+  const fresh = t.projectId && spot(t.projectId)?.fresh ? [{ value: t.projectId, label: spot(t.projectId).name, sub: spot(t.projectId).rootPath }] : [];
+  const where = !reply && multiPicker({ ic: 'folder', label: 'ワークスペース', empty: 'どこの作業？', value: [t.projectId, ...(t.extraProjectIds ?? [])].filter(Boolean), options: [...projects.map((p) => ({ value: p.id, label: p.name, sub: p.rootPath })), ...fresh],
     onChange: (list) => setVoiceTask(t.key, { projectId: list[0] ?? '', extraProjectIds: list.slice(1) }) });
   const who = !reply && aiPicker({ value: { provider: t.provider, model: t.model, effort: t.effort }, onChange: (c) => setVoiceTask(t.key, c) });
   // Not said where: the likeliest ones to press, right under the words. Pressed on the only request, it starts there.
   const ask = !reply && !t.projectId && el('div', { class: 'vt-ask' }, icon('question', 's amber'), el('b', {}, 'どこの作業？'),
-    (t.candidates ?? []).filter((id) => projects.some((p) => p.id === id)).map((id) => el('button', { type: 'button', 'data-place': id, onclick: () => { setVoiceTask(t.key, { projectId: id, extraProjectIds: [] }); if (store.voice.tasks.length === 1) confirmVoice(); } }, projects.find((p) => p.id === id).name)));
+    (t.candidates ?? []).filter((id) => projects.some((p) => p.id === id)).map((id) => el('button', { type: 'button', 'data-place': id, onclick: () => { setVoiceTask(t.key, { projectId: id, extraProjectIds: [] }); if (store.voice.tasks.length === 1) confirmVoice(); } }, projects.find((p) => p.id === id).name)),
+    (t.folders ?? []).map((f) => folderButton(f, (v) => { setVoiceTask(t.key, { projectId: v, extraProjectIds: [] }); if (store.voice.tasks.length === 1) confirmVoice(); })));
   const drop = reply ? 'この返信は送らない' : 'この作業は始めない';
   return el('div', { class: `voice-task${reply ? ' reply' : ''}` },
     el('textarea', { class: 'vt-prompt', rows: 1, spellcheck: 'false', 'aria-label': reply ? '送る内容' : '頼む内容', value: t.prompt, onfocus: () => holdVoice(), oninput: (e) => setVoicePrompt(t.key, e.target.value) }),
@@ -248,7 +251,8 @@ const ib = (ic, label, onclick, cls = 'quiet ib') => el('button', { type: 'butto
 /** It starts by itself in a moment: said beside the button that starts it now, with the time running out under it. */
 function leavingNote(v) {
   const run = el('span', { class: 'dep-run', 'aria-hidden': 'true' });
-  run.style.setProperty('--gone', `${Math.min(0, v.leaveAt - departWait.ms - Date.now())}ms`);
+  run.style.setProperty('--gone', `${Math.min(0, v.leaveAt - v.wait - Date.now())}ms`);
+  run.style.setProperty('--wait', `${v.wait}ms`);
   return el('button', { type: 'button', class: 'quiet v-leaving', title: '自動で始めるのを止める', onclick: () => holdVoice() }, icon('pause', 's'), 'まもなく始めます', run);
 }
 function sendBtn(allReplies) {
@@ -328,7 +332,7 @@ export function drawVoice() {
     if (v.phase === 'listening') layer.text.scrollTop = layer.text.scrollHeight;
   }
   layer.text.hidden = !heard;
-  sync(layer.tasks, v.phase === 'review' ? v.tasks : [], (t) => t.key, (t) => `${t.key}|${t.sessionId}|${!!t.projectId}`, taskRow);
+  sync(layer.tasks, v.phase === 'review' ? v.tasks : [], (t) => t.key, (t) => `${t.key}|${t.sessionId}|${!!t.projectId}|${(t.folders ?? []).map((f) => f.path)}`, taskRow);
   const barSig = `${v.phase}|${v.mode}|${!!v.text}|${v.replyTo}|${v.tasks.map((t) => !!t.sessionId).join()}|${v.leaveAt}|${voiceAsks()}`;
   if (layer.bar.dataset.sig !== barSig) {
     layer.bar.dataset.sig = barSig;

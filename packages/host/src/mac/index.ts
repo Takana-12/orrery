@@ -62,6 +62,7 @@ export const host: Host = {
     return memory.bytes;
   },
   defaultDataDir: () => join(homedir(), 'Library', 'Application Support', 'AgentControlRoom'),
+  workRoots: () => [{ path: homedir(), skip: ['Library', 'Applications', 'Music', 'Pictures', 'Movies', 'Public'] }],
   openExternal: (url) => void spawn('/usr/bin/open', [url], { stdio: 'ignore', detached: true }).unref(),
   openPath(path, reveal) {
     const child = spawn('/usr/bin/open', reveal ? ['-R', path] : [path], { stdio: 'ignore', detached: true });

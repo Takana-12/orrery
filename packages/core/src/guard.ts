@@ -1,20 +1,11 @@
-// What an agent may do by itself in work that was steered from the phone, whatever a saved allow rule or the agent's own
-// reviewer says. Pure: it decides, the provider adapter enforces (provider-claude: a PreToolUse hook), the phone words it.
-// Two levels, chosen at the PC:
-//
-// - 'risky' (the usual one): the work's approval setting stands, normally the agent's review. Only what shows itself as a
-//   deletion, a push, a deploy or sending always goes to the human. That is a list of known words: something hidden in a
-//   script is left to the reviewer.
-// - 'strict' (厳格モード): everything but reading and editing the work's own files is asked about. An allow list, so a
-//   deletion hidden in a script is asked about without having to be recognised as one.
-export type GuardLevel = 'risky' | 'strict';
+// What an agent may do by itself in work that was steered from the phone while 厳格モード is on (chosen at the PC), whatever a
+// saved allow rule or the agent's own reviewer says: reading, and editing the work's own files. An allow list, so a deletion
+// hidden in a script is asked about without having to be recognised as one. Without 厳格モード the work's own approval setting
+// stands, normally the agent's review, for everything: pushing, deleting and sending too.
+// Pure: it decides, the provider adapter enforces (provider-claude: a PreToolUse hook), the phone words it.
+export type GuardLevel = 'strict';
 
-/** Must the human decide on this call? */
-export function callNeedsHuman(level: GuardLevel, tool: string, input: Record<string, unknown>, inWorkspace: (path: string) => boolean): boolean {
-  return level === 'risky' ? riskyCallNeedsHuman(tool, input) : guardedCallNeedsHuman(tool, input, inWorkspace);
-}
-
-/** What makes a request one the human must look at twice: always asked about at both levels, and worth a second tap. */
+/** What makes a request one the human must look at twice: allowing it takes a second tap on the phone. */
 export type RiskKind = 'delete' | 'push' | 'deploy' | 'send';
 
 /**
@@ -135,43 +126,4 @@ export function risksOf(tool: string, subject: string | null, changes?: { kind: 
     if (/deploy/i.test(does)) out.add('deploy');
   } else if (!changes?.length && tool !== 'ExitPlanMode') for (const [kind, re] of RISKS) if (subject && re.test(subject)) out.add(kind);
   return [...out];
-}
-
-/** Something that runs what it is given: then even an `echo` may carry a command. */
-const RUNS_INPUT = /\|\s*(\S*[\\/])?((ba|z|da)?sh|python3?|node|pwsh|powershell|iex)\b|\b(eval|xargs|Invoke-Expression)\b/i;
-/** Words like "push" or "remove" in a commit message, and git's own `stash push`. */
-const GIT_KEEPS = /^\s*git\s+(-C\s+\S+\s+)?(stash\s+(push|save|list|show|apply|pop)|commit|add|log|diff|show|grep|status)\b/;
-const GH_READS = /^\s*gh\s+((pr|issue|repo|release|workflow|gist|variable|secret)\s+(view|list|status|checks|diff)\b|api\b(?!.*\s(-X|-f|-F|--method|--field|--raw-field|--input)))/;
-const OTHER_SENDERS = /\b(scp|sftp|rsync|ssh|sendmail|mailx?|send-email|Send-MailMessage)\b|\bgh\b.*\s(issue|gist|secret|variable)\b/i;
-/** Options that make curl, wget and PowerShell's web commands send something rather than fetch it. */
-const CARRIES = [
-  /\b(curl|wget)\b.*\s(-[a-zA-Z]*[dFT]|-[a-zA-Z]*X\s*(?!(GET|HEAD)\b)\S)/,
-  /\s--(da|js|form|up|post|body|(req|method)\S*[\s=]+(?!(GET|HEAD)\b))/i,
-  /\b(Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b.*\s-(m\w*[\s:]+(?!(get|head)\b)|b\w*|inf\w*|fo\w*)/i,
-];
-const HERE = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?([/?#]|$)/i;
-
-function onlyFetches(part: string): boolean {
-  if (OTHER_SENDERS.test(part)) return false;
-  const urls = part.match(/https?:\/\/[^\s'"]+/gi) ?? [];
-  return (urls.length > 0 && urls.every((u) => HERE.test(u))) || !CARRIES.some((re) => re.test(part));
-}
-
-/** The 'risky' level: does this call show itself as a deletion, a push, a deploy or sending? */
-export function riskyCallNeedsHuman(tool: string, input: Record<string, unknown>): boolean {
-  const shell = tool === 'Bash' || tool === 'PowerShell';
-  if (!shell && typeof input.command !== 'string') return risksOf(tool, null).length > 0;
-  if (typeof input.command !== 'string') return true;
-  const line = input.command.replace(/\\\r?\n/g, '').replace(/[`^]\r?\n/g, ' '); // one command written over several lines
-  const runsInput = RUNS_INPUT.test(line);
-  return line.split(/\r?\n|;|\||&&|&(?=\s|$)/).some((part) => {
-    // As written, and with the quotes and escapes a shell drops: r"m" is rm.
-    const risks = new Set([...risksOf('Bash', part), ...risksOf('Bash', part.replace(/['"`\\^]/g, ''))]);
-    if (!risks.size) return false;
-    if (!runsInput && !/\$\(|`|&/.test(part)) {
-      if (onlyReads(part, tool === 'PowerShell' ? 'ps' : 'sh') || GIT_KEEPS.test(part) || GH_READS.test(part)) return false;
-    }
-    if (onlyFetches(part)) risks.delete('send');
-    return risks.size > 0;
-  });
 }

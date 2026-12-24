@@ -1,0 +1,57 @@
+/* All pages, laid on each other (deck.js places them; here is what they look like). Behind them is the sky that is the way into
+   everything at the PC, too: darkest above, and light at the horizon, where the bar is. It is lighter than a page, so that each
+   page stands out from it. The sun is there when no work stands in front of it. */
+:root { --r-card: 54px; --edge: rgb(255 255 255 / .1); --zenith: #1e2643; --on-sky: #b4bace; }
+#sky { position: absolute; inset: 0; overflow: hidden; background: linear-gradient(var(--zenith), #28324f 44%, #343e5e 76%, #444863 92%, #504c60); }
+.paged #sky { visibility: hidden; }
+/* Behind its clock the phone paints the colour the page had when it was started, whatever is shown now: the sky begins in that
+   colour, and no edge is seen. */
+#sky::before { content: ""; position: absolute; inset: 0 0 auto; height: min(160px, 22%); background: linear-gradient(var(--bg), color-mix(in srgb, var(--bg) 93%, transparent), color-mix(in srgb, var(--bg) 74%, transparent), color-mix(in srgb, var(--bg) 50%, transparent), color-mix(in srgb, var(--bg) 26%, transparent), color-mix(in srgb, var(--bg) 7%, transparent), transparent); }
+.sun { --shine: 217 180 95; --bright: .3; position: absolute; left: 50%; top: 40%; width: 110px; height: 110px; margin: -55px; border-radius: 50%; background: radial-gradient(circle at 40% 34%, #f0dfae, #d9b45f 44%, #b08d42 74%, #7d6330); transform: scale(.7); opacity: 0; transition: transform .7s cubic-bezier(.2, .8, .2, 1), opacity .4s; }
+.sun::before { content: ""; position: absolute; inset: -150px; border-radius: 50%; background: radial-gradient(closest-side, transparent 54px, rgb(var(--shine) / var(--bright)) 55px, rgb(var(--shine) / calc(var(--bright) * .66)) 74px, rgb(var(--shine) / calc(var(--bright) * .36)) 100px, rgb(var(--shine) / calc(var(--bright) * .15)) 132px, rgb(var(--shine) / calc(var(--bright) * .04)) 168px, transparent); }
+.empty .sun { transform: none; opacity: 1; }
+#none { position: absolute; left: 0; right: 0; top: calc(40% + 92px); margin: 0; text-align: center; color: var(--on-sky); transition: opacity .24s ease-out; }
+.asking #none { opacity: .4; }
+
+#deck { position: absolute; inset: 0 0 auto; height: var(--full, 100%); overflow: clip; isolation: isolate; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; transition: filter .24s ease-out, opacity .24s ease-out; }
+.card { position: absolute; inset: 0; pointer-events: none; }
+.body { position: absolute; inset: 0; transform-origin: 0 0; will-change: transform; }
+/* The round corners are those of the phone, smaller by as much as the page is. */
+.face { position: absolute; inset: 0; overflow: hidden; border-radius: var(--r-card); background: var(--bg); box-shadow: 0 0 0 1.5px var(--edge), 0 30px 76px rgb(4 6 16 / .5), 0 6px 18px rgb(4 6 16 / .32); }
+@supports (corner-shape: squircle) { .face { corner-shape: squircle; --r-card: 66px; } }
+.shade { position: absolute; inset: 0; background: #04060f; opacity: 0; pointer-events: none; }
+/* What is pressed lies over the card and its name, and is never seen: a finger that rests on a card, or draws it, changes no colour.
+   It is the card that answers, by becoming the page. */
+.press { position: absolute; inset: -72px 0 0; display: block; padding: 0; border: 0; background: none; pointer-events: auto; touch-action: none; }
+.press:focus-visible { outline: none; }
+.keys .press:focus-visible { outline: 4px solid var(--ink); outline-offset: 6px; border-radius: var(--r-card); }
+.name { position: absolute; left: 0; top: -50px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 9px; width: calc(var(--card-w, 70vw) - 28px); height: 40px; margin-left: 14px; will-change: transform; }
+.name .lamp { padding-top: 1px; }
+.name .words { display: grid; align-content: start; }
+.name b, .name .words span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.name b { font-size: 15px; font-weight: 650; line-height: 22px; }
+.name .words span { color: var(--on-sky); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.far :is(.face, .name) { visibility: hidden; } /* it can still be pressed by whoever goes through them by ear */
+.paged .card:not(.now) .press { visibility: hidden; }
+/* What waits for the human stands on the pane over the bar while the cards are looked at, and on the page when that is read. */
+.sheet :is(.ask, .stands) { opacity: 0; transition: opacity .22s ease-out; }
+.now .sheet :is(.ask, .stands) { opacity: 1; }
+
+/* a page that is read: the card, over the whole of what can be seen */
+.now .body { height: 100cqh; inset: 0 0 auto; }
+.now .press { display: none; }
+.now .pane { pointer-events: auto; user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
+.paged .now .face { border-radius: 0; box-shadow: none; }
+
+/* one more thing is asked over the cards: they are out of focus, and stay where they are */
+.asking #deck { filter: blur(7px); opacity: .7; }
+.asking :is(#app, #deck, #sky) { touch-action: none; cursor: pointer; } /* pressed to close: iOS gives no click to what does not look like it */
+
+@media (prefers-color-scheme: light) {
+  :root { --edge: rgb(16 42 67 / .1); --zenith: #9fbad4; --on-sky: #33475d; }
+  #sky { background: linear-gradient(var(--zenith), #b9cddc 44%, #d6dfe0 76%, #ebe3cf 94%, #eedfbf); }
+  .sun { --shine: 255 250 235; --bright: .8; background: radial-gradient(circle at 40% 34%, #fff, #fdf6e3 44%, #f8e9c2 74%, #efd9a2); }
+  .face { box-shadow: 0 0 0 1.5px var(--edge), 0 28px 66px rgb(16 42 67 / .26), 0 4px 14px rgb(16 42 67 / .12); }
+  .shade { background: #1d3850; }
+}
+@media (prefers-reduced-motion: reduce) { #deck, .sun, #none { transition: none; } }

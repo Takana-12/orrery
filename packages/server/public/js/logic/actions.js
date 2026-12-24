@@ -4,8 +4,10 @@
 import { api, dropAsked, upload } from './api.js';
 import { actEffect, answerEffect, loginEffect, manyEffect, messageEffect, projectAddEffect, projectEffect, projectRenameEffect, remoteEffect, settingsEffect, stepEffect, stepRunEffect } from './optimistic.js';
 import { domainRemoveEffect, domainSetEffect, entryAddEffect, entryRemoveEffect, entryUpdateEffect, knowledgeSeenEffect, knowledgeSettingsEffect, tuneSendEffect } from './knowledge.js';
+import { checkupCancelEffect, checkupDecideEffect, checkupStartEffect } from './checkup.js';
 import { draftOf, missingOf, missingText, scheduleRemoveEffect, scheduleRunEffect, scheduleSaveEffect, saveBody } from './schedules.js';
 import { UNCONFIRMED_MS, openPlainStep } from './selectors.js';
+import { folderIn } from './folders.js';
 import { store } from './store.js';
 
 const titleOf = (sessionId) => store.server?.sessions.find((s) => s.id === sessionId)?.taskTitle ?? '作業';
@@ -238,12 +240,13 @@ export async function startWork(draft, hooks = {}) {
     hooks.onFail?.(message, draft.text);
     store.changed();
   };
-  // The workspaces, main one first: a project id, or "path:<folder>" for a folder picked but not yet registered.
+  // The workspaces, main one first: a project id, or a folder that is none yet (folders.js).
   const wanted = draft.workspaces ?? [draft.projectId || `path:${draft.folder}`];
   const ids = [];
   for (const w of wanted) {
-    if (!w.startsWith('path:')) { ids.push(w); continue; }
-    const r = await api('/api/projects', { path: w.slice(5) });
+    const folder = folderIn(w);
+    if (!folder) { ids.push(w); continue; }
+    const r = await api('/api/projects', folder);
     if (r.status !== 200) return fail(r.body.error || 'フォルダを登録できませんでした');
     ids.push(r.body.projectId);
   }
@@ -441,6 +444,29 @@ export function markKnowledgeSeen() {
 export async function sendKnowledgeTune(text) {
   const r = await withEffect(tuneSendEffect(tempId('tune'), text), () => api('/api/knowledge/tune', { text }));
   if (r.status !== 200) store.notice(`送れませんでした: ${r.body.error || r.status}`);
+  return r;
+}
+
+// ---- こだわり診断 ----
+
+/** Look whether the standing instructions suit today's models. It goes on by itself; the result comes with the state. */
+export const startCheckup = (ai) => knowledgeChange(checkupStartEffect(ai), '/api/knowledge/checkup/start', { ai }, '診断を開始');
+export const cancelCheckup = () => knowledgeChange(checkupCancelEffect(), '/api/knowledge/checkup/cancel', {}, '中止');
+/** Are there newer models since the last checkup? Quiet: nothing is shown when it cannot be told. */
+export const lookCheckup = () => api('/api/knowledge/checkup/look', {});
+/** Put approved proposals in. Shown at once; one that no longer fits comes back with the reason beside it. */
+export async function applyCheckup(ids) {
+  for (const id of ids) store.errors.delete(id);
+  const r = await knowledgeChange(checkupDecideEffect(ids, 'applied'), '/api/knowledge/checkup/apply', { ids }, '変更');
+  for (const x of r.body?.refused ?? []) store.errors.set(x.id, x.error);
+  if (r.body?.refused?.length) store.changed();
+  return r;
+}
+/** 'skip': leave it as it is. 'offer': offer it again. 'undo': take an applied one out. */
+export async function decideCheckup(id, what) {
+  store.errors.delete(id);
+  const r = await withEffect(checkupDecideEffect([id], what === 'skip' ? 'skipped' : 'open'), () => api(`/api/knowledge/checkup/findings/${id}/${what}`, {}));
+  if (r.status !== 200) (store.errors.set(id, r.body.error || `できませんでした (${r.status})`), store.changed());
   return r;
 }
 

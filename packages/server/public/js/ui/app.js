@@ -20,6 +20,7 @@ import { archiveView } from './views/archive.js';
 import { envView } from './views/env.js';
 import { homeView } from './views/home.js';
 import { knowledgeView } from './views/knowledge.js';
+import { knowledgeCheckupView } from './views/knowledge-checkup.js';
 import { knowledgeTuneView } from './views/knowledge-tune.js';
 import { schedulesView } from './views/schedules.js';
 import { sessionView } from './views/session.js';
@@ -38,7 +39,7 @@ function draw() {
   drawCorner(r);
   if (!ui.view || ui.view.key !== key) {
     if (ui.view && ui.view.key !== 'missing') closeMenus();
-    ui.view = r.view === 'session' ? sessionView(r.id) : r.view === 'archive' ? archiveView() : r.view === 'settings' ? settingsView() : r.view === 'knowledge' ? knowledgeView() : r.view === 'knowledge-tune' ? knowledgeTuneView() : r.view === 'usage' ? usageView() : r.view === 'env' ? envView(r.id) : r.view === 'schedules' ? schedulesView() : homeView();
+    ui.view = r.view === 'session' ? sessionView(r.id) : r.view === 'archive' ? archiveView() : r.view === 'settings' ? settingsView() : r.view === 'knowledge' ? knowledgeView() : r.view === 'knowledge-tune' ? knowledgeTuneView() : r.view === 'knowledge-checkup' ? knowledgeCheckupView() : r.view === 'usage' ? usageView() : r.view === 'env' ? envView(r.id) : r.view === 'schedules' ? schedulesView() : homeView();
     $('main').scrollTop = 0;
   }
   ui.view.update(r);

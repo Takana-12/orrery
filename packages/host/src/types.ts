@@ -63,6 +63,11 @@ export interface Host {
   freeMemoryBytes(): number;
   /** Where the data lives unless CONTROL_ROOM_HOME says otherwise. */
   defaultDataDir(): string;
+  /**
+   * Where the person's own folders are: the home folder, and on Windows the top of each disk in this computer. `skip`:
+   * names directly inside that belong to the system and to programs. Quick, and never waits for a network drive.
+   */
+  workRoots(): { path: string; skip: string[] }[];
   /** Open a page in the person's default browser. */
   openExternal(url: string): void;
   /**

@@ -145,8 +145,8 @@ export class RemoteAccess {
   }
 
   /** What work steered from a phone is held to. */
-  get level(): GuardLevel {
-    return this.config.strict ? 'strict' : 'risky';
+  get level(): GuardLevel | null {
+    return this.config.strict ? 'strict' : null;
   }
 
   get keepsAwake(): boolean {

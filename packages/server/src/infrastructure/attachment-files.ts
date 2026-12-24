@@ -1,6 +1,6 @@
 // Files the human attached to a message, kept on disk. Agents are handed the path and read the file themselves.
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 export class AttachmentFiles {
@@ -20,6 +20,22 @@ export class AttachmentFiles {
     const path = join(dir, safe);
     writeFileSync(path, data);
     return { name: safe, path, size: data.length };
+  }
+
+  /** What a stored file is found by from outside: the name of its own folder, never a path. */
+  idOf(path: string): string {
+    return basename(dirname(path));
+  }
+
+  /** Where the file with this id is, or null when there is none (any more). */
+  find(id: string): string | null {
+    if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) return null;
+    try {
+      const name = readdirSync(join(this.dir, id))[0];
+      return name ? join(this.dir, id, name) : null;
+    } catch {
+      return null;
+    }
   }
 
   /** Attached files are copies; remove the ones saved before `cutoff`. */

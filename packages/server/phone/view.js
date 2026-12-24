@@ -1,33 +1,20 @@
 // What the phone's screens say, worked out from the state the PC sent. No DOM, so it can be tested as it is.
 
 export const RISK = { delete: '削除', push: 'push', deploy: 'デプロイ', send: '外部への送信' };
-/** What an instruction from here does to work that was begun at the PC. */
-export const GUARD_NOTE = {
-  risky: 'ここから指示すると、この作業の削除・push・デプロイ・送信は毎回確認します',
-  strict: 'ここから指示すると、この作業は厳格モードになります',
-};
-const APPROVAL = {
-  auto: '確認はエージェントの審査に任せます。',
-  edits: 'ファイル編集は自動で許可し、ほかは確認します。',
-  ask: '確認は、このワークスペースの設定どおり毎回あなたに出します。',
-};
-/** Under the box for a new instruction: how much will be asked. */
-export function startNote(home, projectId) {
-  if (home.strict) return 'Claudeが厳格モードで始めます。読み取りと作業フォルダ内のファイル編集のほかは、毎回あなたに確認します。';
-  const p = home.projects.find((x) => x.id === projectId);
-  return `Claudeが始めます。${APPROVAL[p?.approval] ?? APPROVAL.auto}${p?.approval === 'ask' ? '' : '削除・push・デプロイ・送信だけは、必ずあなたに確認します。'}`;
+/** What an instruction from here does to work, while 厳格モード is on. */
+export const STRICT_NOTE = 'ここから指示すると、この作業は厳格モードになります';
+/** Beside where new work goes: only what differs from the usual (the agent's review). */
+export function asksNote(home, projectId) {
+  if (home.strict) return '厳格モード';
+  return { ask: '毎回確認', edits: '編集のほかは確認' }[home.projects.find((x) => x.id === projectId)?.approval] ?? '';
+}
+/** The workspaces to choose from: the one it goes to now, the ones the words suggest, then the most recently used. */
+export function placesFor(projects, target, near) {
+  const first = [target, ...near];
+  const rank = (p) => (first.includes(p.id) ? first.indexOf(p.id) : first.length);
+  return [...projects].sort((a, b) => rank(a) - rank(b));
 }
 export const PROVIDER = { claude: 'Claude', codex: 'Codex' };
-
-/** The whole situation in a few words, most pressing first: one entry per thing, so a line never breaks inside one. */
-export function headline(home) {
-  const parts = [];
-  if (home.items.length) parts.push(`判断待ち ${home.items.length}件`);
-  if (home.running.length) parts.push(`実行中 ${home.running.length}件`);
-  const unread = home.done.filter((s) => s.unread).length;
-  if (unread) parts.push(`新しい結果 ${unread}件`);
-  return parts.length ? parts : ['動いている作業はありません'];
-}
 
 export function ago(at, now) {
   const m = Math.max(0, Math.floor((now - at) / 60000));
@@ -41,13 +28,58 @@ export function lasting(since, now) {
   return m < 1 ? '1分未満' : m < 60 ? `${m}分` : `${Math.floor(m / 60)}時間${m % 60 ? `${m % 60}分` : ''}`;
 }
 
-export function stateWord(s) {
-  if (s.state === 'queued') return '順番待ち';
-  if (s.state === 'waiting_for_user') return '判断待ち';
-  if (s.state === 'running') return '実行中';
-  if (s.state === 'stopped') return '止まっています';
-  return s.steps ? `あなたの作業 ${s.steps}件` : '返答が完了';
+/** The time something was written, with its day when that was not today. */
+export function clock(at, now) {
+  const [d, n] = [new Date(at), new Date(now)];
+  const days = Math.round((new Date(n).setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 86_400_000);
+  const day = days === 0 ? '' : days === 1 ? '昨日 ' : `${d.getFullYear() === n.getFullYear() ? '' : `${d.getFullYear()}/`}${d.getMonth() + 1}/${d.getDate()} `;
+  return `${day}${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
+
+/** Going on: not to be called done as it is. */
+export const busy = (s) => ['running', 'queued', 'waiting_for_user', 'sending'].includes(s.state);
+
+/** One shape and one word per state (`short`: where there is little room; empty where the shape says it). */
+export function lampOf(s) {
+  switch (s.state) {
+    case 'waiting_for_user': return { icon: 'attention', tone: 'acc', word: '判断待ち', short: '判断待ち' };
+    case 'running': return { icon: 'running', tone: 'acc', spin: true, word: '実行中', short: '' };
+    case 'queued': return { icon: 'clock', tone: 'dim', word: '順番待ち', short: '順番待ち' };
+    case 'stopped': return { icon: 'pause', tone: 'red', word: '止まっています', short: '停止' };
+    case 'sending': return { icon: 'clock', tone: 'dim', word: '送っています', short: '送信中' };
+    case 'unsent': return { icon: 'error', tone: 'red', word: '届いていません', short: '未送信' };
+    default: return s.steps ? { icon: 'user', tone: 'acc', word: `あなたの作業 ${s.steps}件`, short: `作業 ${s.steps}` } : { icon: 'done', tone: s.unread ? 'green' : 'dim', word: '返答が完了', short: s.unread ? '新着' : '' };
+  }
+}
+
+/** The dot at a mark, in words (pages.js: dueOf). */
+export const DUE = { acc: '判断待ちあり', red: '新着あり', green: '新着あり' };
+
+/** The story as it is now: `got` comes after what was `had`, or stands for all of it. */
+export function joined(had, got) {
+  if (!had || got.fresh || had.turn !== got.turn) return got;
+  const last = had.entries.at(-1)?.seq ?? 0;
+  return { ...got, earlier: had.earlier, entries: [...had.entries, ...got.entries.filter((e) => e.seq > last)] };
+}
+/** What came before it, put in front (the same story only). */
+export function preceded(story, got) {
+  if (story.turn !== got.turn) return story;
+  const first = story.entries[0]?.seq ?? Infinity;
+  return { ...story, earlier: got.earlier, entries: [...got.entries.filter((e) => e.seq < first), ...story.entries] };
+}
+/** Read as a conversation: each thing said, and what was done between two of them as one. `reply` is shown elsewhere. */
+export function scenes(entries, reply = null) {
+  const out = [];
+  for (const e of entries) {
+    if (e.seq === reply) continue;
+    if (e.said !== undefined) out.push({ seq: e.seq, at: e.at, said: e.said });
+    else if (out.at(-1)?.did) out.at(-1).did.push(e);
+    else out.push({ seq: e.seq, did: [e] });
+  }
+  return out;
+}
+/** How many things were done: what came of one is not another. */
+export const calls = (entries) => entries.filter((e) => e.kind === 'call').length;
 
 /** What a request asks, in words a person can decide on. */
 export function askOf(item) {

@@ -1,0 +1,31 @@
+/* The grid of models and efforts (js/ui/ai-grid.js), the same on the PC and on the phone. Points of light on the surface:
+   the chosen one is a full disc, and the line that leads to it says how much thinking that is. Sizes and the colour of the
+   mark come from whoever shows it: --ag-row, --ag-col, --ag-dot, --ag-mark-size, --ag-mark. */
+.ag { position: relative; display: grid; grid-template-columns: minmax(max-content, 1fr) repeat(var(--ag-n), minmax(0, var(--ag-col))); user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.ag-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: stretch; min-height: var(--ag-row); border-radius: var(--ag-round); }
+.ag-row.on:not(.ag-base) { background: var(--ag-tint); }
+.ag-next { margin-top: 5px; padding-top: 5px; border-top: 1px solid var(--line); border-radius: 0; }
+.ag-col { align-self: center; text-align: center; font-size: var(--ag-small); line-height: 1.2; color: var(--ink-2); white-space: nowrap; }
+.ag-col.on { color: var(--ink); font-weight: 700; }
+.ag :is(.ag-name, .ag-cell) { min-width: 0; min-height: 0; padding: 0; border: 0; border-radius: var(--ag-round); background: none; color: inherit; outline: none; }
+/* Fingers may scroll by the names; on the points they draw. */
+.ag .ag-name { display: flex; align-items: center; justify-content: flex-start; gap: 7px; padding: 0 4px 0 9px; color: var(--ink-2); text-align: left; white-space: nowrap; touch-action: pan-y; }
+.ag button { cursor: pointer; }
+.ag .ag-name:is([aria-checked=true], .lit), .ag-row.on > .ag-name { color: var(--ink); }
+.ag-base > button.ag-name.lit { background: var(--ag-tint); }
+.ag .ag-name svg { flex: none; width: 15px; height: 15px; }
+.ag .ag-name .ag-check { margin-left: auto; opacity: 0; color: var(--ag-mark); }
+.ag .ag-name[aria-checked=true] .ag-check { opacity: 1; }
+.ag :is(.ag-cell, .ag-gap) { position: static; display: grid; grid-template-columns: 100%; place-content: center stretch; place-items: center; touch-action: none; }
+.ag .ag-cell::before { content: ''; grid-area: 1 / 1; width: var(--ag-dot); height: var(--ag-dot); border-radius: 50%; background: var(--ink-2); opacity: .55; transition: scale .16s ease-out; }
+.ag .ag-cell.lit::before { scale: 1.9; opacity: 1; background: var(--ink); }
+.ag .ag-cell.under::before { background: var(--ag-mark); opacity: 1; }
+.ag .ag-cell.under::after { content: ''; grid-area: 1 / 1; width: 100%; height: 2px; translate: 50% 0; background: var(--ag-mark); }
+.ag-mark { position: absolute; left: calc(var(--ag-mark-size) / -2); top: calc(var(--ag-mark-size) / -2); width: var(--ag-mark-size); height: var(--ag-mark-size); border-radius: 50%; background: var(--ag-mark); pointer-events: none; transition: translate .18s cubic-bezier(.22, 1, .36, 1), scale .18s ease-out; }
+.ag-mark.off { scale: 0; }
+.ag.held { cursor: grabbing; }
+.ag.held button { cursor: inherit; }
+.ag.held .ag-mark { scale: 1.25; transition-duration: .1s, .18s; }
+.ag :is(.ag-name, .ag-cell):focus-visible { box-shadow: inset 0 0 0 1.5px var(--ink); }
+.ag-note { grid-column: 1 / -1; }
+@media (prefers-reduced-motion: reduce) { .ag-mark, .ag .ag-cell::before { transition: none; } }

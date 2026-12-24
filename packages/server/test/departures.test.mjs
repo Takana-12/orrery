@@ -112,6 +112,104 @@ test('without a name nothing starts: two are offered at once, a third joins with
   await until(() => calls.some((c) => c.path === '/api/projects/p1/forget-alias'));
 });
 
+const DIARY = { key: 'k', path: 'C:\\y\\diarybox', name: 'diarybox', where: '~\\y' };
+
+test('a folder named outright is where it goes: it is added only when the work starts, and can be stopped before', async () => {
+  reset();
+  const calls = server({ '/api/route': [200, UNKNOWN], '/api/route/folder': [200, { folder: DIARY, near: [], only: false }], '/api/projects': [200, { projectId: 'p9' }] });
+  await depart({ text: 'diaryboxで、記録を直して' });
+  assert.deepEqual([store.departures[0].state, store.departures[0].projectId], ['leaving', 'path:C:\\y\\diarybox']);
+  cancelDeparture(store.departures[0].id);
+  await sleep(100);
+  assert.equal(calls.some((c) => c.path === '/api/projects'), false, 'taken back: nothing was added');
+  await depart({ text: 'diaryboxで、記録を直して' });
+  await until(() => calls.started().length === 1);
+  assert.deepEqual([calls.started()[0].projectId, calls.started()[0].placed.by, calls.started()[0].approvalMode], ['p9', 'named', 'auto']);
+  assert.match(store.notices[0].text, /diarybox をワークスペースに追加しました/);
+});
+
+test('a folder the helper finds joins the others without moving them, and nothing is added before it is picked', async () => {
+  reset();
+  const calls = server({ '/api/route': [200, UNKNOWN], '/api/route/folder/search': [200, { folders: [DIARY] }], '/api/projects': [200, { projectId: 'p9' }] });
+  await depart({ text: '制作の記録アプリを直して' });
+  await until(() => !store.departures[0].looking);
+  const [d] = store.departures;
+  assert.deepEqual([d.state, d.candidates, d.folders], ['asking', ['p2', 'p1', 'p3'], [DIARY]]);
+  await sleep(100);
+  assert.equal(calls.some((c) => c.path === '/api/projects' || c.path === '/api/sessions'), false);
+  place(d.id, 'path:C:\\y\\diarybox');
+  await until(() => calls.started().length === 1);
+  assert.deepEqual([calls.started()[0].projectId, calls.started()[0].placed.by], ['p9', 'asked']);
+  assert.equal(calls.learnt().length, 0);
+
+  // Refused: the words come back.
+  reset();
+  server({ '/api/route': [200, UNKNOWN], '/api/route/folder': [200, { folder: null, near: [DIARY], only: false }], '/api/projects': [400, { error: 'フォルダが見つかりません' }] });
+  await depart({ text: 'diaryboxの記録を直して' });
+  await until(() => store.departures[0]?.folders.length === 1);
+  place(store.departures[0].id, 'path:C:\\y\\diarybox');
+  await until(() => store.newDraft.back !== null);
+  assert.equal(store.newDraft.back, 'diaryboxの記録を直して');
+});
+
+test('a folder the helper is sure of is gone to by itself, after a moment in which it can be stopped', async () => {
+  const sure = { '/api/route': [200, UNKNOWN], '/api/route/folder/search': [200, { folders: [DIARY], sure: true }], '/api/projects': [200, { projectId: 'p9' }] };
+  reset();
+  departWait.found = 80;
+  let calls = server(sure);
+  await depart({ text: '制作の記録アプリを直して' });
+  await until(() => store.departures[0]?.state === 'leaving');
+  const [d] = store.departures;
+  assert.deepEqual([d.projectId, d.by, d.wait, d.looking], ['path:C:\\y\\diarybox', 'found', 80, false]);
+  assert.equal(calls.some((c) => c.path === '/api/projects'), false);
+  await until(() => calls.started().length === 1);
+  assert.deepEqual([calls.started()[0].projectId, calls.started()[0].placed.by, calls.started()[0].placed.named], ['p9', 'found', null]);
+  assert.match(store.notices[0].text, /diarybox をワークスペースに追加しました/);
+
+  // Stopped, or the human is choosing already: it waits.
+  reset();
+  calls = server(sure);
+  void depart({ text: '制作の記録アプリを直して' });
+  await until(() => store.departures[0]?.state === 'asking');
+  holdDeparture(store.departures[0].id);
+  await until(() => store.departures[0].folders.length === 1);
+  await sleep(150);
+  assert.deepEqual([store.departures[0].state, calls.started().length], ['asking', 0]);
+
+  // After a reload it is a question, whatever is found.
+  reset();
+  calls = server(sure);
+  await depart({ text: '制作の記録アプリを直して' });
+  await until(() => store.departures[0]?.state === 'leaving');
+  const was = kept.get('crDepartures');
+  cancelDeparture(store.departures[0].id);
+  kept.set('crDepartures', was);
+  restoreDepartures();
+  await until(() => !store.departures[0].looking);
+  await sleep(150);
+  assert.deepEqual([store.departures[0].state, calls.started().length], ['asking', 0]);
+
+  // The words brought up another folder than the helper means: the human says.
+  reset();
+  calls = server({ ...sure, '/api/route/folder': [200, { folder: null, near: [{ ...DIARY, path: 'C:\\y\\other', name: 'other' }], only: false }] });
+  await depart({ text: 'otherみたいに制作の記録アプリを直して' });
+  await until(() => !store.departures[0].looking);
+  await sleep(150);
+  assert.deepEqual([store.departures[0].state, store.departures[0].folders.map((f) => f.name), calls.started().length], ['asking', ['other'], 0]);
+});
+
+test('something new is offered as a folder to be made; it is made when it is pressed', async () => {
+  reset();
+  const calls = server({ '/api/route': [200, UNKNOWN], '/api/route/folder/search': [200, { folders: [{ ...DIARY, make: true }], sure: false }], '/api/projects': [200, { projectId: 'p9' }] });
+  await depart({ text: '日記アプリを新しく作って' });
+  await until(() => !store.departures[0].looking);
+  assert.equal(calls.some((c) => c.path === '/api/projects'), false);
+  place(store.departures[0].id, 'make:C:\\y\\diarybox');
+  await until(() => calls.started().length === 1);
+  assert.deepEqual(calls.find((c) => c.path === '/api/projects').body, { path: 'C:\\y\\diarybox', create: true });
+  assert.match(store.notices[0].text, /フォルダを作り、diarybox をワークスペースに追加しました/);
+});
+
 test('"where?" is answered by the name alone; a name with no question open is not a request', async () => {
   reset();
   const calls = server({ '/api/route': (b) => [200, b.text === 'tsuzuri' ? { kind: 'name', projectId: 'p3', heard: 'tsuzuri', candidates: [] } : b.text === 'ツヅリー' ? { kind: 'unknown', heard: 'ツヅリー', near: ['p3'], candidates: ['p3', 'p2'] } : UNKNOWN] });

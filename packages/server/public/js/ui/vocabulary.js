@@ -48,6 +48,16 @@ export const TUNE_CHANGE = {
   /** A rule for one workspace, added to its default message instead of the preferences (`domain` is the workspace). */
   workspace: { word: 'ワークスペースへ', icon: 'folder', tone: 'blue' },
 };
+/** What こだわり診断 found wrong with a place: one icon + one word per kind. */
+export const CHECKUP_KIND = {
+  stale: { word: '古い', icon: 'clock' },
+  harmful: { word: '逆効果', icon: 'error' },
+  conflict: { word: '食い違い', icon: 'branch' },
+  duplicate: { word: '重複', icon: 'copy' },
+  vague: { word: 'あいまい', icon: 'question' },
+  long: { word: '長すぎる', icon: 'file' },
+  missing: { word: '不足', icon: 'plus' },
+};
 export const BUSY_WORD = { interrupt: '中断しています…', stop: 'プロセスを終了しています…', cleanup: '残ったプロセスを終了しています…', check: '検証を始めています…', finish: '完了として扱っています…' };
 /** One lamp per strip: the task verdict when there is one, otherwise the session state. */
 export const lampFor = (s, cls = '') => {
@@ -107,7 +117,7 @@ export const shortcuts = (mode = sendMode()) => [
     : [{ keys: [[MOD, 'Enter']], word: '送信' }]),
   { keys: [['Esc']], word: '戻る' },
 ];
-export const EFFORT = { none: 'なし', minimal: '最小', low: '低', medium: '中', high: '高', xhigh: '最高', max: '最大', ultra: 'ウルトラ' };
+export { EFFORT } from '../logic/ai-choice.js';
 export const APPROVAL = { ask: '毎回わたしが決める', edits: 'ファイル編集は自動で許可', auto: 'エージェントの審査に任せる' };
 export const APPROVAL_OPTS = [
   { value: 'ask', label: APPROVAL.ask, short: '毎回確認', icon: 'user' },
@@ -117,7 +127,6 @@ export const APPROVAL_OPTS = [
 
 /** Work steered from the phone: what is asked about on top of its approval setting. */
 export const GUARD = {
-  risky: { word: '削除・送信は毎回確認', note: '削除・push・デプロイ・送信は、承認の任せ方にかかわらず毎回あなたに確認します' },
   strict: { word: '厳格モード', note: '読み取りと作業フォルダ内のファイル編集のほかは、毎回あなたに確認します' },
 };
 

@@ -20,6 +20,7 @@
 // Every step shows at once; the server is asked afterwards. A newer start or a cancel makes older answers void (`run`).
 import { api, upload } from './api.js';
 import { sendMessage, startWork } from './actions.js';
+import { joined, namedFolder, placeOf, sayAdded, searchFolders, spot } from './folders.js';
 import { departWait, learn, place } from './departures.js';
 import { store } from './store.js';
 import { approvalFor, keepWorkspaces, recall as remembered } from './usual.js';
@@ -64,7 +65,7 @@ let earlyTimer = null;
 /** An early microphone not taken by a start within this long is closed again. */
 const EARLY_MS = 3000;
 
-const closed = () => ({ phase: 'off', mode: 'hold', live: false, text: '', tasks: [], error: '', replyTo: '', leaveAt: 0, asked: null });
+const closed = () => ({ phase: 'off', mode: 'hold', live: false, text: '', tasks: [], error: '', replyTo: '', leaveAt: 0, wait: 0, held: false, asked: null });
 const set = (patch) => {
   store.voice = { ...store.voice, ...patch };
   store.changed();
@@ -267,24 +268,29 @@ const replyTask = (s, prompt) => ({ key: `v${++taskKey}`, sessionId: s.id, proje
 
 /** The plan is known: go at once, in a moment, or on the human's word (see `review` above). */
 function ready(tasks) {
-  store.voice = { ...store.voice, tasks, asked: null, leaveAt: 0 };
+  store.voice = { ...store.voice, tasks, asked: null, leaveAt: 0, held: false };
   const { confirm, confirmNamed } = store.state?.settings?.voice ?? {};
   const [t] = tasks;
   const alone = tasks.length === 1;
   if (alone && t.sessionId && confirm === false) return confirmVoice();
   const goes = alone && !t.sessionId && t.sure && t.projectId && !confirmNamed;
   if (goes && confirm === false) return confirmVoice();
-  if (goes) {
-    const mine = run;
-    clearTimeout(leaving);
-    leaving = setTimeout(() => { if (run === mine && store.voice.leaveAt) confirmVoice(); }, departWait.ms);
-    leaving.unref?.();
-  }
-  set({ phase: 'review', leaveAt: goes ? Date.now() + departWait.ms : 0 });
+  set({ phase: 'review' });
+  if (goes) goIn(departWait.ms);
+}
+
+/** It starts by itself in `wait` ms, unless it is touched. */
+function goIn(wait) {
+  const mine = run;
+  clearTimeout(leaving);
+  leaving = setTimeout(() => { if (run === mine && store.voice.leaveAt) confirmVoice(); }, wait);
+  leaving.unref?.();
+  set({ leaveAt: Date.now() + wait, wait });
 }
 
 /** The human is looking closer at the plan (or changing it): it no longer starts by itself. */
 export function holdVoice() {
+  store.voice.held = true;
   if (!store.voice.leaveAt) return;
   clearTimeout(leaving);
   set({ leaveAt: 0 });
@@ -309,6 +315,30 @@ async function planVoice(mine, text) {
   const tasks = (r.body.tasks ?? []).map((t) => ({ key: `v${++taskKey}`, sessionId: sessionOf(t.sessionId) ? t.sessionId : '', projectId: t.projectId, extraProjectIds: [], provider: t.provider, model: t.model ?? '', effort: t.effort ?? '', prompt: t.prompt, sure: t.sure === true, candidates: t.candidates ?? [], heard: t.heard ?? '', planned: t.projectId }));
   if (!tasks.length) return fail('依頼が見つかりませんでした');
   ready(tasks);
+  for (const t of tasks) if (!t.sessionId && !t.projectId) void lookForFolder(mine, t);
+}
+
+/**
+ * It is not said where: perhaps in a folder that is no workspace yet. Offered with the others when it is found; the only
+ * request, when the folder is sure, goes there by itself (unless new work is always to be confirmed).
+ */
+async function lookForFolder(mine, task) {
+  const still = () => run === mine && store.voice.tasks.find((t) => t.key === task.key && !t.projectId);
+  const { folder, near } = await namedFolder(task.prompt);
+  if (near.length && still()) {
+    still().folders = joined([], near);
+    store.changed();
+  }
+  const { folders: found, sure } = folder ? { folders: [folder], sure: true } : still() ? await searchFolders(task.prompt) : { folders: [] };
+  const t = still();
+  if (!t || !found.length) return;
+  if (!near.length) t.folders = joined([], found);
+  const v = store.voice;
+  if (sure && (!near.length || near.some((f) => f.path === found[0].path)) && v.phase === 'review' && v.tasks.length === 1 && !v.held && !store.state?.settings?.voice?.confirmNamed) {
+    t.projectId = t.found = placeOf(found[0]);
+    return goIn(departWait.found);
+  }
+  store.changed();
 }
 
 /**
@@ -321,7 +351,7 @@ export function setVoiceTask(key, patch) {
   if (!t) return;
   Object.assign(t, patch);
   clearTimeout(leaving);
-  store.voice.leaveAt = 0;
+  Object.assign(store.voice, { leaveAt: 0, held: true });
   store.changed();
 }
 
@@ -376,18 +406,18 @@ export function confirmVoice() {
       void sendReply(t);
       continue;
     }
-    const project = store.state?.projects.find((p) => p.id === t.projectId);
+    const project = spot(t.projectId);
     const title = t.prompt.trim().replace(/\s+/g, ' ').slice(0, 40);
     if (!project) { store.notice(`「${title}」はワークスペースが選ばれていないため、始めませんでした`); continue; }
     const others = (t.extraProjectIds ?? []).filter((id) => id !== t.projectId && store.state.projects.some((p) => p.id === id));
     const names = [project.name, ...others.map((id) => store.state.projects.find((p) => p.id === id).name)];
     // No `worktree`: left out, the workspace's own setting decides (Sessions.start).
-    const by = t.planned === undefined ? 'manual' : t.sure && t.projectId === t.planned ? (tasks.length > 1 ? 'split' : 'named') : 'asked';
-    if (by === 'asked') void learn(t.heard ? { text: heardAll, projectId: t.projectId, wrong: { projectId: t.planned, heard: t.heard } } : { text: heardAll, projectId: t.projectId });
-    void startWork({ text: t.prompt, suffix: '', provider: t.provider, model: t.model, effort: t.effort, approvalMode: approvalFor(project, t.provider), codexPolicy: '', workspaces: [t.projectId, ...others], projectName: names.join('・'),
+    const by = t.planned === undefined ? 'manual' : t.sure && t.projectId === t.planned ? (tasks.length > 1 ? 'split' : 'named') : t.found && t.projectId === t.found ? 'found' : 'asked';
+    if (by === 'asked' && !project.fresh) void learn(t.heard ? { text: heardAll, projectId: t.projectId, wrong: { projectId: t.planned, heard: t.heard } } : { text: heardAll, projectId: t.projectId });
+    void startWork({ text: t.prompt, suffix: '', provider: t.provider, model: t.model, effort: t.effort, approvalMode: approvalFor(project, t.provider), codexPolicy: '', workspaces: [project.id, ...others], projectName: names.join('・'),
       ...(by === 'manual' ? {} : { placed: { by, named: t.sure ? t.planned : null, offered: t.candidates, heard: by === 'asked' ? '' : t.heard } }) }, {
       keepDraft: true,
-      onProject: (id, extra) => keepWorkspaces(id, extra),
+      onProject: (id, extra) => { sayAdded(project); keepWorkspaces(id, extra); },
       onFail: (message) => store.notice(`「${title}」を始められませんでした: ${message}`),
     });
   }

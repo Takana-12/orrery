@@ -8,21 +8,23 @@ const menus = new WeakMap();
 export const closeMenus = () => document.querySelectorAll('.menu:popover-open').forEach((m) => m.hidePopover());
 
 /**
- * fill({ close, repaint, menu }) returns the menu's children. repaint(selector) rebuilds it and focuses the match.
+ * fill({ close, repaint, place, menu }) returns the menu's children. repaint(selector) rebuilds it and focuses the match;
+ * place() puts it right again after its size changed.
  * `cls`: extra classes for the menu itself. With `align-end` among them, the menu lines up with the control's right edge.
  */
 export function openMenu(anchor, fill, label, cls = '') {
   // Light-dismiss may run before the chip's click and its toggle event after it. Do not reopen that same menu.
   const shown = menus.get(anchor);
-  if (shown?.isConnected) {
+  if (shown?.isConnected && !shown._settled) {
     if (shown.matches(':popover-open')) shown.hidePopover();
     return;
   }
   if (performance.now() - (anchor._closedAt ?? 0) < 200) return; // the click that just dismissed it
   const m = el('div', { class: `menu ${cls}`.trim(), popover: 'auto', role: 'menu', 'aria-label': label });
   menus.set(anchor, m);
-  const close = () => { if (m.isConnected) m.hidePopover(); };
-  const repaint = (focus) => { put(m, fill({ close, repaint, menu: m })); if (focus) m.querySelector(focus)?.focus(); };
+  // Closed because something was chosen: the next press on the control is a new one, even while this one fades.
+  const close = () => { if (m.isConnected) ((m._settled = true), m.hidePopover()); };
+  const repaint = (focus) => { put(m, fill({ close, repaint, place, menu: m })); if (focus) m.querySelector(focus)?.focus(); };
   m.addEventListener('toggle', (e) => {
     if (e.newState !== 'closed') return;
     const hadFocus = m.contains(document.activeElement);
@@ -31,19 +33,17 @@ export function openMenu(anchor, fill, label, cls = '') {
     const going = m.getAnimations();
     if (going.length) Promise.allSettled(going.map((x) => x.finished)).then(() => { if (!m.matches(':popover-open')) m.remove(); });
     else m.remove();
-    anchor._closedAt = performance.now();
+    if (menus.get(anchor) !== m) return; // opened anew meanwhile
+    if (!m._settled) anchor._closedAt = performance.now();
     anchor.setAttribute('aria-expanded', 'false');
     if (hadFocus || document.activeElement === document.body) anchor.focus();
   });
   m.addEventListener('keydown', (e) => {
     e.stopPropagation(); // the page's own shortcuts (n, i, Tab, Escape) must not fire from inside a menu
     const a = document.activeElement;
-    const stops = [...m.querySelectorAll('.menu-item:not(:disabled), .fx-bar[tabindex="0"]')].filter((item) => !item.closest('[inert]'));
+    const stops = [...m.querySelectorAll('.menu-item:not(:disabled)')].filter((item) => !item.closest('[inert]'));
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       stops[(stops.indexOf(a) + (e.key === 'ArrowDown' ? 1 : -1) + stops.length) % stops.length]?.focus();
-      e.preventDefault();
-    } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && a?.classList.contains('fx-bar')) {
-      (e.key === 'ArrowLeft' ? a.previousElementSibling : a.nextElementSibling)?.click();
       e.preventDefault();
     } else if (/^[1-9]$/.test(e.key)) {
       m.querySelector(`[data-n="${e.key}"]`)?.click();
@@ -53,19 +53,22 @@ export function openMenu(anchor, fill, label, cls = '') {
       close();
     }
   });
+  // Below the control when it fits; above it when the control sits low on the screen.
+  const place = () => {
+    const a = anchor.getBoundingClientRect();
+    const h = m.offsetHeight;
+    const above = a.bottom + 6 + h > innerHeight - 8 && a.top - 6 - h >= 8;
+    m.dataset.side = above ? 'above' : 'below';
+    m.style.setProperty('top', `${Math.max(8, above ? a.top - 6 - h : Math.min(a.bottom + 6, innerHeight - h - 8))}px`);
+    const left = m.classList.contains('align-end') ? a.right - m.offsetWidth : a.left;
+    m.style.setProperty('left', `${Math.max(8, Math.min(left, innerWidth - m.offsetWidth - 8))}px`);
+  };
   document.body.append(m);
   repaint();
   m.showPopover();
   anchor.setAttribute('aria-expanded', 'true');
-  // Below the control when it fits; above it when the control sits low on the screen.
-  const a = anchor.getBoundingClientRect();
-  const h = m.offsetHeight;
-  const above = a.bottom + 6 + h > innerHeight - 8 && a.top - 6 - h >= 8;
-  m.dataset.side = above ? 'above' : 'below';
-  m.style.setProperty('top', `${Math.max(8, above ? a.top - 6 - h : Math.min(a.bottom + 6, innerHeight - h - 8))}px`);
-  const left = m.classList.contains('align-end') ? a.right - m.offsetWidth : a.left;
-  m.style.setProperty('left', `${Math.max(8, Math.min(left, innerWidth - m.offsetWidth - 8))}px`);
-  (m.querySelector('.menu-item[aria-checked=true]') ?? m.querySelector('.menu-item') ?? m.querySelector('.fx-bar[tabindex="0"]'))?.focus(); // also scrolls it into view
+  place();
+  (m.querySelector('.menu-item[aria-checked=true]') ?? m.querySelector('.menu-item') ?? m.querySelector('.ag [tabindex="0"]'))?.focus(); // also scrolls it into view
 }
 export const menuItem = ({ ic, label, sub, checked, n, title, onpick }) =>
   el('button', { type: 'button', class: 'menu-item', role: 'menuitemradio', 'aria-checked': String(!!checked), 'data-n': n ?? null, title: title ?? null, onclick: onpick },

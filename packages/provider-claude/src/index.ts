@@ -8,11 +8,12 @@ import type { ChildProcess } from 'node:child_process';
 import { query, startup } from '@anthropic-ai/claude-agent-sdk';
 import type { EffortLevel, Query, SDKUserMessage, PermissionMode, PermissionResult, WarmQuery } from '@anthropic-ai/claude-agent-sdk';
 import { randomUUID } from 'node:crypto';
-import { callNeedsHuman, formFromElicitation } from '#core';
+import { guardedCallNeedsHuman, formFromElicitation } from '#core';
 import { ownedSpawn } from '#host';
 import { tmpdir } from 'node:os';
 import { readTitle, TITLE_PROMPT } from './title.ts';
 import { insideFolders } from './inside.ts';
+import { CheckupReader, isOfficial, OFFICIAL } from '../../provider-shared/src/checkup.ts';
 import { PreferenceReader } from '../../provider-shared/src/preferences.ts';
 import { PlaceGuesser } from '../../provider-shared/src/place-plan.ts';
 import { VoicePlanner } from '../../provider-shared/src/voice-plan.ts';
@@ -87,14 +88,13 @@ export function permissionModeFor(mode: ApprovalMode | undefined): PermissionMod
 /** The hook that sends a guarded work's calls to the human. Failing to judge a call is a reason to ask, not to let it go. */
 export function guardHook(guarded: () => GuardLevel | null, roots: string[]) {
   return async (input: { hook_event_name: string; tool_name?: string; tool_input?: unknown; cwd?: string }) => {
-    const level = guarded();
-    if (input.hook_event_name !== 'PreToolUse' || !level) return {};
+    if (input.hook_event_name !== 'PreToolUse' || !guarded()) return {};
     let ask = true;
     try {
-      ask = callNeedsHuman(level, String(input.tool_name), (input.tool_input ?? {}) as Record<string, unknown>, (path) => insideFolders(path, roots, input.cwd));
+      ask = guardedCallNeedsHuman(String(input.tool_name), (input.tool_input ?? {}) as Record<string, unknown>, (path) => insideFolders(path, roots, input.cwd));
     } catch {}
     if (!ask) return {};
-    return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'ask' as const, permissionDecisionReason: level === 'strict' ? '厳格モード（スマホから指示した作業）のため、1件ずつ確認します' : 'スマホから指示した作業では、削除・push・デプロイ・送信を1件ずつ確認します' } };
+    return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'ask' as const, permissionDecisionReason: '厳格モード（スマホから指示した作業）のため、1件ずつ確認します' } };
   };
 }
 
@@ -557,6 +557,57 @@ export class ClaudeAdapter implements ProviderAdapter {
   private readonly preferences = new PreferenceReader((choice, prompt, systemPrompt, timeoutMs) =>
     this.askHelper(choice.model, prompt, systemPrompt, timeoutMs, undefined, choice.effort));
 
+  private readonly checkup = new CheckupReader(
+    (choice, prompt, systemPrompt, timeoutMs, signal) => this.askHelper(choice.model, prompt, systemPrompt, timeoutMs, signal, choice.effort),
+    (choice, prompt, systemPrompt, timeoutMs, signal) => this.askOfficialPages(choice.model, prompt, systemPrompt, timeoutMs, signal, choice.effort),
+  );
+
+  /** こだわり診断: the makers' guidance on instructing the newest models. */
+  researchGuidance(...args: Parameters<CheckupReader['research']>) {
+    return this.checkup.research(...args);
+  }
+
+  /** こだわり診断: the standing instructions read against that guidance. */
+  diagnosePreferences(...args: Parameters<CheckupReader['diagnose']>) {
+    return this.checkup.diagnose(...args);
+  }
+
+  /**
+   * One answer from a helper that may search the web and open the model makers' own pages, and nothing else. The rule is
+   * held by a hook: it is asked for every call, whatever else would let it through.
+   */
+  private async askOfficialPages(model: string, prompt: string, systemPrompt: string, timeoutMs: number, signal?: AbortSignal, effort = ''): Promise<{ text: string | null; opened: string[] }> {
+    const ac = new AbortController();
+    const stop = () => ac.abort();
+    const timer = setTimeout(stop, timeoutMs);
+    signal?.addEventListener('abort', stop, { once: true });
+    const opened: string[] = [];
+    const judge = async (input: any) => {
+      const url = String(input.tool_input?.url ?? '');
+      const ok = input.tool_name === 'WebFetch' ? isOfficial(url) : input.tool_name === 'WebSearch';
+      return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: ok ? ('allow' as const) : ('deny' as const), permissionDecisionReason: ok ? '' : `開けるのは ${OFFICIAL.join('、')} のページだけです`, ...(input.tool_name === 'WebSearch' ? { updatedInput: { query: String(input.tool_input?.query ?? ''), allowed_domains: OFFICIAL } } : {}) } };
+    };
+    const note = async (input: any) => {
+      if (input.tool_name === 'WebFetch') opened.push(String(input.tool_input?.url ?? ''));
+      return {};
+    };
+    let text: string | null = null;
+    try {
+      const q = query({ prompt, options: { ...this.askOptions(model, effort, systemPrompt, ac), maxTurns: 24, tools: ['WebSearch', 'WebFetch'], hooks: { PreToolUse: [{ hooks: [judge] }], PostToolUse: [{ hooks: [note] }] } } as any });
+      for await (const m of q as AsyncIterable<any>) {
+        if (m.type === 'rate_limit_event') this.noteRateLimit(m.rate_limit_info);
+        if (m.type === 'result' && typeof m.result === 'string') text = m.result;
+      }
+    } catch {
+      // What was read before it broke off is no answer.
+      text = null;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
+    }
+    return { text, opened };
+  }
+
   private readonly voicePlanner = new VoicePlanner(
     (choice, prompt, systemPrompt, timeoutMs) => this.askHelper(choice.model, prompt, systemPrompt, timeoutMs, undefined, choice.effort),
     (choice, systemPrompt) => this.warmHelper(choice.model, systemPrompt, choice.effort),
@@ -568,6 +619,11 @@ export class ClaudeAdapter implements ProviderAdapter {
   /** Which workspace a request may be about, when its words do not say (same prompt on either provider). */
   guessPlace(...args: Parameters<PlaceGuesser['guess']>) {
     return this.placeGuesser.guess(...args);
+  }
+
+  /** Which folder, not yet a workspace, a request may be about (same prompt on either provider). */
+  findFolder(...args: Parameters<PlaceGuesser['findFolder']>) {
+    return this.placeGuesser.findFolder(...args);
   }
 
   private readonly summarizer = new ScheduleSummarizer((choice, prompt, systemPrompt, timeoutMs) =>
@@ -739,8 +795,9 @@ export class ClaudeAdapter implements ProviderAdapter {
 
     const pendingToolUse = new Set<string>();
     const mode = permissionModeFor(req.approvalMode);
+    const free = new Set(req.tools?.freely.map((t) => `mcp__${req.tools!.name}__${t}`));
     const canUseTool = (toolName: string, toolInput: Record<string, unknown>, o: any): Promise<PermissionResult> =>
-      new Promise<PermissionResult>((resolve) => {
+      free.has(toolName) && !req.guarded?.() ? Promise.resolve({ behavior: 'allow', updatedInput: toolInput }) : new Promise<PermissionResult>((resolve) => {
         const requestId: string = o.toolUseID;
         pendingToolUse.add(requestId);
         const rawPayloadRef = sink.saveRaw(sessionId, {
@@ -842,7 +899,8 @@ export class ClaudeAdapter implements ProviderAdapter {
         ...(req.planMode && mode === 'default' ? { permissionMode: 'plan' as const } : mode !== 'default' ? { permissionMode: mode } : {}),
         ...(req.effort ? { effort: req.effort as any } : {}),
         ...(req.readDirs?.length || req.extraDirs?.length ? { additionalDirectories: [...(req.extraDirs ?? []), ...(req.readDirs ?? [])] } : {}),
-        ...(req.claude?.mcpServers ? { mcpServers: req.claude.mcpServers as any, mcpServersDelivery: 'initialize' as const } : {}),
+        // Handed over as it starts, not on the command line: the key in the headers is not for other programs to read.
+        ...(req.claude?.mcpServers || req.tools ? { mcpServers: { ...(req.claude?.mcpServers as any), ...(req.tools ? { [req.tools.name]: { type: 'http' as const, url: req.tools.url, headers: req.tools.headers } } : {}) }, mcpServersDelivery: 'initialize' as const } : {}),
         canUseTool: req.chat ? chatCanUseTool : canUseTool,
         // Work steered from the phone. A hook is asked before the mode, the allow rules and the auto reviewer, and its "ask" always ends at
         // canUseTool above, so none of them can wave a call through. It is asked for subagents' calls, too.

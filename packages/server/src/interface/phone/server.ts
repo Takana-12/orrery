@@ -18,7 +18,8 @@ import { HttpError } from '../../application/errors.ts';
 import type { OnceAnswer } from '../../application/once.ts';
 import type { Device, Gate } from '../../application/remote-access.ts';
 import type { TailnetPeer } from '../../infrastructure/tailscale.ts';
-import { json, readBody } from '../http/io.ts';
+import { MAX_PIECE_BYTES } from '../../application/uploads.ts';
+import { json, readBody, readBytes } from '../http/io.ts';
 
 export interface PhoneServerOptions {
   app: App;
@@ -37,18 +38,13 @@ const MAX_STREAMS = 8;
 
 const FILES: Record<string, string> = {
   '/': 'index.html',
-  '/phone.css': 'phone.css',
-  '/phone.js': 'phone.js',
-  '/outbox.js': 'outbox.js',
-  '/finished.js': 'finished.js',
-  '/swipe.js': 'swipe.js',
-  '/view.js': 'view.js',
-  '/link.js': 'link.js',
+  ...Object.fromEntries(['phone', 'glass', 'deck'].map((n) => [`/${n}.css`, `${n}.css`])),
+  ...Object.fromEntries(['phone', 'context', 'dom', 'link', 'outbox', 'finished', 'uploads', 'view', 'pages', 'motion', 'seats', 'card', 'deck', 'sheet', 'glass', 'stage', 'composer', 'asks', 'confirm', 'new-work', 'lens', 'tabs', 'overview', 'work', 'story', 'pair'].map((n) => [`/${n}.js`, `${n}.js`])),
   '/manifest.webmanifest': 'manifest.webmanifest',
   '/icon-180.png': 'icon-180.png',
   '/icon-512.png': 'icon-512.png',
 };
-const SHARED: Record<string, string> = { '/shared/markdown.js': 'markdown.js', '/shared/text.js': 'text.js' };
+const SHARED: Record<string, string> = { '/shared/markdown.js': 'markdown.js', '/shared/text.js': 'text.js', '/shared/icons.js': '../ui/icons.js', '/shared/ai-choice.js': 'ai-choice.js', '/shared/ai-grid.js': '../ui/ai-grid.js', '/shared/ai-grid.css': '../../ai-grid.css' };
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -56,16 +52,20 @@ const TYPES: Record<string, string> = {
   '.webmanifest': 'application/manifest+json',
   '.png': 'image/png',
 };
-const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 interface Ask {
   device: Device;
   params: string[];
+  query: URLSearchParams;
+  /** Parsed JSON, or the bytes themselves for a `raw` route. */
   body: any;
 }
 interface PhoneRoute {
   method: 'GET' | 'POST';
   path: RegExp;
+  /** The body is a piece of a file, not JSON. */
+  raw?: boolean;
   handle(a: Ask): unknown;
 }
 
@@ -89,11 +89,18 @@ export class PhoneServer implements Gate {
     const post = (path: string, handle: PhoneRoute['handle']): PhoneRoute => ({ method: 'POST', path: new RegExp(`^${path}$`), handle });
     // Everything a phone can ask for. Adding a line here is opening the PC a little further: think twice.
     this.routes = [
-      get(`/p/work/${ID}`, (a) => phone.work(a.params[0]!)),
-      get(`/p/work/${ID}/changes`, (a) => phone.changes(a.params[0]!)),
+      get(`/p/work/${ID}`, (a) => phone.work(a.params[0]!, seqOf(a.query.get('after')))),
+      get(`/p/work/${ID}/story`, (a) => phone.storyBefore(a.params[0]!, seqOf(a.query.get('before')))),
+      get(`/p/work/${ID}/story/(\\d{1,15})`, (a) => phone.storyEntry(a.params[0]!, Number(a.params[1]))),
       post(`/p/work/${ID}/seen`, (a) => (phone.markSeen(a.params[0]!), { ok: true })),
-      post('/p/start', (a) => phone.start(a.device.id, a.body.id, { projectId: a.body.projectId, text: a.body.text })),
-      post(`/p/work/${ID}/send`, (a) => phone.send(a.device.id, a.body.id, a.params[0]!, { text: a.body.text })),
+      get('/p/models', async () => ({ models: await phone.models() })),
+      post('/p/route', (a) => phone.route(a.body.text)),
+      post('/p/route/suggest', (a) => phone.suggest(a.body.text, a.body.shown)),
+      post('/p/route/folders', (a) => phone.findFolders(a.body.text)),
+      post(`/p/attachments/${ID}/drop`, (a) => (phone.dropUpload(a.device.id, a.params[0]!), {})),
+      { ...post(`/p/attachments/${ID}`, (a) => phone.upload(a.device.id, a.params[0]!, { name: a.query.get('name') ?? '', at: Number(a.query.get('at')), total: Number(a.query.get('total')), data: a.body })), raw: true },
+      post('/p/start', (a) => phone.start(a.device.id, a.body.id, { projectId: a.body.projectId, folder: a.body.folder, text: a.body.text, files: a.body.files, model: a.body.model, effort: a.body.effort, placed: a.body.placed })),
+      post(`/p/work/${ID}/send`, (a) => phone.send(a.device.id, a.body.id, a.params[0]!, { text: a.body.text, files: a.body.files })),
       post(`/p/work/${ID}/stop`, (a) => phone.stop(a.device.id, a.body.id, a.params[0]!)),
       post(`/p/work/${ID}/unsend`, (a) => phone.unsend(a.device.id, a.body.id, a.params[0]!)),
       post(`/p/work/${ID}/accept`, (a) => phone.setDone(a.device.id, a.body.id, a.params[0]!, true)),
@@ -134,7 +141,7 @@ export class PhoneServer implements Gate {
 
   private async receive(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
-      const path = new URL(req.url ?? '/', 'http://phone').pathname;
+      const { pathname: path, searchParams: query } = new URL(req.url ?? '/', 'http://phone');
       const method = req.method ?? 'GET';
       if (method !== 'GET' && method !== 'POST') throw new HttpError(405, 'method not allowed');
       const peer = await this.o.app.remote.identify({
@@ -146,7 +153,7 @@ export class PhoneServer implements Gate {
       });
       if (method === 'GET' && !path.startsWith('/p/')) return this.file(res, path);
       this.fromOurPage(req, method);
-      await this.api(req, res, method, path, peer);
+      await this.api(req, res, method, path, query, peer);
     } catch (e) {
       const known = e instanceof HttpError;
       if (!known) console.error(`[control-room] phone: ${(e as Error)?.message ?? e}`);
@@ -163,10 +170,11 @@ export class PhoneServer implements Gate {
     const site = req.headers['sec-fetch-site'];
     if (site !== undefined && site !== 'same-origin') throw new HttpError(403, '別のサイトからの操作は受け付けません');
     if (req.headers['x-orrery-phone'] !== '1') throw new HttpError(403, '別のサイトからの操作は受け付けません');
-    if (method === 'POST' && !/^application\/json\b/.test(String(req.headers['content-type']))) throw new HttpError(415, 'JSONで送ってください');
+    // Neither kind can be sent by a plain form of another site.
+    if (method === 'POST' && !/^application\/(json|octet-stream)\b/.test(String(req.headers['content-type']))) throw new HttpError(415, 'JSONで送ってください');
   }
 
-  private async api(req: IncomingMessage, res: ServerResponse, method: string, path: string, peer: TailnetPeer): Promise<void> {
+  private async api(req: IncomingMessage, res: ServerResponse, method: string, path: string, query: URLSearchParams, peer: TailnetPeer): Promise<void> {
     const { remote } = this.o.app;
     if (method === 'POST' && path === '/p/pair') {
       const body = await readBody(req);
@@ -184,10 +192,11 @@ export class PhoneServer implements Gate {
     for (const r of this.routes) {
       const m = r.method === method ? path.match(r.path) : null;
       if (!m) continue;
-      const body = method === 'POST' ? ((await readBody(req)) ?? {}) : undefined;
+      if (method === 'POST' && !!r.raw !== /octet-stream/.test(String(req.headers['content-type']))) throw new HttpError(415, '送り方が違います');
+      const body = method !== 'POST' ? undefined : r.raw ? await readBytes(req, MAX_PIECE_BYTES) : ((await readBody(req)) ?? {});
       // The body may have taken its time: still on, still let in?
       if (!remote.isPaired(device.id)) throw new HttpError(403, 'スマホからの操作はオフです');
-      const out = await r.handle({ device, params: m.slice(1), body });
+      const out = await r.handle({ device, params: m.slice(1), query, body });
       if (method === 'POST' && isOnce(out)) return json(res, out.status, out.body);
       return json(res, 200, out);
     }
@@ -250,6 +259,8 @@ export class PhoneServer implements Gate {
 
 /** One push: the state, with this PC's name and clock (the phone's own may be off). */
 const frame = (home: string): string => `data: ${JSON.stringify({ pc: hostname(), now: Date.now(), home: JSON.parse(home) })}\n\n`;
+/** A place in the record, as the phone names it (anything else: its beginning). */
+const seqOf = (v: string | null): number => (/^\d{1,15}$/.test(v ?? '') ? Number(v) : 0);
 const one = (v: string | string[] | undefined): string | undefined => (Array.isArray(v) ? undefined : v);
 const isOnce = (v: unknown): v is OnceAnswer => !!v && typeof (v as OnceAnswer).status === 'number' && 'body' in (v as object);
 

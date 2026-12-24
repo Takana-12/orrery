@@ -17,7 +17,7 @@ import { CodexAdapter } from '#provider-codex';
 import type { CodexStartOptions } from '#provider-codex';
 import { ClaudeAdapter } from '#provider-claude';
 import type { ClaudeOptions, ClaudeStartExtras } from '#provider-claude';
-import { openPath as openPathOnHost, pickFolder as pickFolderDialog, protect, unprotect } from '#host';
+import { openPath as openPathOnHost, pickFolder as pickFolderDialog, protect, unprotect, workRoots } from '#host';
 import { openTarget } from './application/open-path.ts';
 import { SqliteStore } from './infrastructure/sqlite-store.ts';
 import { Worktrees } from './infrastructure/worktree.ts';
@@ -41,6 +41,8 @@ import { Held } from './application/held.ts';
 import { Housekeeping } from './application/housekeeping.ts';
 import { Journal } from './application/journal.ts';
 import { Knowledge } from './application/knowledge.ts';
+import { withNewer } from './application/newest-models.ts';
+import { KnowledgeCheckup } from './application/knowledge-checkup.ts';
 import { KnowledgeTune } from './application/knowledge-tune.ts';
 import { Once } from './application/once.ts';
 import { Phone } from './application/phone.ts';
@@ -49,6 +51,10 @@ import { PullRequests } from './application/pull-requests.ts';
 import { Reader } from './application/reader.ts';
 import { Placements, type PlacedInput } from './application/placements.ts';
 import { Routing } from './application/routing.ts';
+import { WorkFolders, type FolderRoot } from './infrastructure/work-folders.ts';
+import { FolderSearch } from './application/folder-search.ts';
+import { AgentTools } from './application/agent-tools.ts';
+import { WorkspaceEntry, type EntryInput } from './application/workspace-entry.ts';
 import { archiveList, capabilities, oneSession, snapshot } from './application/read-model.ts';
 import type { Runtime } from './application/runtime.ts';
 import { RemoteAccess } from './application/remote-access.ts';
@@ -69,6 +75,8 @@ export interface AppOptions {
   dbPath: string;
   /** Shell-provided folder chooser (the desktop app uses the system's own dialog). */
   pickFolder?: () => Promise<string | null>;
+  /** Where folders to work in are looked for (default: where this computer's person keeps theirs). */
+  workRoots?: () => FolderRoot[];
   /** Shell-provided "open this page in the default browser" (used for the providers' sign-in pages). */
   openExternal?: (url: string) => void;
   /** Open a file or folder on this computer, or show it in its folder (`reveal`). Tests give their own; by default #host. */
@@ -122,9 +130,14 @@ export class App extends EventEmitter {
   private readonly chats: SideChats;
   private readonly knowledge: Knowledge;
   private readonly knowledgeTune: KnowledgeTune;
+  private readonly knowledgeCheckup: KnowledgeCheckup;
   private readonly voice: Voice;
   private readonly schedules: Schedules;
   private readonly routing: Routing;
+  private readonly folderSearch: FolderSearch;
+  private readonly entry: WorkspaceEntry;
+  /** What the agents can do in Orrery itself (served by interface/mcp). */
+  readonly agentTools: AgentTools;
   private readonly placements: Placements;
   private readonly speech: Speech;
   private readonly opts: AppOptions;
@@ -169,12 +182,16 @@ export class App extends EventEmitter {
     const assistant = new Assistant(rt, claude, { claude, codex: this.codex });
     this.knowledge = new Knowledge(rt, this.journal, assistant, redact);
     this.knowledgeTune = new KnowledgeTune(rt, this.knowledge, assistant, redact);
+    this.knowledgeCheckup = new KnowledgeCheckup(rt, { knowledge: this.knowledge, assistant, accounts: this.accounts, redact });
     // Speech is recognised on this machine; its model lives in the data folder, downloaded on first use.
     this.speech = opts.speech ?? new ChosenSpeech(join(home, 'models'), () => rt.notify(), () => rt.core.state.settings.voice.recognizer);
     this.routing = new Routing(rt, assistant);
+    this.folderSearch = new FolderSearch(rt, { folders: new WorkFolders(opts.workRoots ?? workRoots), assistant, routing: this.routing });
     this.voice = new Voice(rt, { speech: this.speech, assistant, accounts: this.accounts, routing: this.routing });
-    this.sessions = new Sessions(rt, { scheduler: this.scheduler, secrets: this.secrets, journal: this.journal, workspaces: this.workspaces, assistant, knowledge: this.knowledge, attachmentsDir: files.dir, guard: this.guard, held });
-    this.phone = new Phone(rt, { sessions: this.sessions, workspaces: this.workspaces, journal: this.journal, guard: this.guard, level: () => this.remote.level, once: new Once(this.store), redact });
+    this.entry = new WorkspaceEntry(rt, home);
+    this.agentTools = new AgentTools(rt, this.entry, this.journal);
+    this.sessions = new Sessions(rt, { tools: this.agentTools, scheduler: this.scheduler, secrets: this.secrets, journal: this.journal, workspaces: this.workspaces, assistant, knowledge: this.knowledge, attachmentsDir: files.dir, guard: this.guard, held });
+    this.phone = new Phone(rt, { sessions: this.sessions, journal: this.journal, guard: this.guard, level: () => this.remote.level, once: new Once(this.store), redact, files: { save: (name, data) => files.idOf(this.housekeeping.saveAttachment(name, data).path), find: (id) => files.find(id) }, routing: this.routing, folders: this.folderSearch, entry: this.entry, start: (input, placed) => this.placements.start(input, placed), models: () => this.accounts.listModels('claude', { maxAgeMs: 10 * 60_000 }) });
     this.placements = new Placements(rt, this.sessions, this.journal, (x) => this.routing.learn(x));
     this.usageResumer = new UsageResumer(rt, this.sessions, this.journal, (provider) => this.accounts.refreshLimits(provider));
     this.checker = new Checker(rt, this.sessions, this.secrets, this.journal);
@@ -273,9 +290,12 @@ export class App extends EventEmitter {
   refreshAuth(provider: ProviderId) { return this.accounts.refresh(provider); }
   startLogin(provider: ProviderId) { return this.accounts.startLogin(provider); }
   usageSummary() { return this.accounts.usageSummary(); }
+  /** The same list for the screen, older models naming what replaced them. */
+  async modelChoices(provider: ProviderId, opts?: { fresh?: boolean; maxAgeMs?: number }) { return withNewer(await this.accounts.listModels(provider, opts)); }
   listModels(provider: ProviderId, opts?: { fresh?: boolean; maxAgeMs?: number }) { return this.accounts.listModels(provider, opts); }
 
-  addProject(path: string, name?: string) { return this.sessions.addProject(path, name); }
+  addProject(path: string, name?: string) { return this.enterWorkspace({ path, name }); }
+  enterWorkspace(input: EntryInput) { return this.entry.add(input).projectId; }
   renameProject(projectId: string, name: string) { return this.sessions.renameProject(projectId, name); }
   setProjectOptions(projectId: string, options: { useWorktree?: unknown; preamble?: unknown; approvalMode?: unknown; captureKnowledge?: unknown; description?: unknown; aliases?: unknown }) { return this.sessions.setProjectOptions(projectId, options); }
   /** New work from a request: which schedule a piece of work belongs to is never taken from outside. */
@@ -285,6 +305,8 @@ export class App extends EventEmitter {
   }
   routeRequest(input: { text?: unknown }) { return this.routing.route(input); }
   suggestPlaces(input: { text?: unknown; shown?: unknown }) { return this.routing.suggest(input); }
+  namedFolder(input: { text?: unknown }) { return this.folderSearch.named(input); }
+  searchFolders(input: { text?: unknown }) { return this.folderSearch.search(input); }
   learnPlace(input: Parameters<Routing['learn']>[0]) { return this.routing.learn(input); }
   forgetAlias(projectId: string, alias: unknown) { return this.routing.forget(projectId, alias); }
   moveSession(sessionId: string, projectId: string) { return this.placements.move(sessionId, projectId); }
@@ -318,6 +340,13 @@ export class App extends EventEmitter {
   removeKnowledgeEntry(entryId: string) { return this.knowledge.removeEntry(entryId); }
   markKnowledgeSeen() { return this.knowledge.markSeen(); }
   sendKnowledgeTune(text: unknown) { return this.knowledgeTune.send(text); }
+  /** こだわり診断: propose what to change for today's models; only what the human approves is written. */
+  startCheckup(ai: unknown) { return this.knowledgeCheckup.start(ai); }
+  cancelCheckup() { return this.knowledgeCheckup.cancel(); }
+  lookCheckup() { return this.knowledgeCheckup.look(); }
+  applyCheckup(ids: unknown) { return this.knowledgeCheckup.apply(ids); }
+  skipCheckup(id: unknown, skipped: boolean) { return this.knowledgeCheckup.skip(id, skipped); }
+  undoCheckup(id: unknown) { return this.knowledgeCheckup.undo(id); }
   cleanup(sessionId: string) { return this.processes.cleanup(sessionId); }
 
   prepareVoice(input: { id?: unknown; replyTo?: unknown; lastProjectId?: unknown; usual?: unknown; dictate?: unknown } = {}) { return this.voice.prepare(input); }
@@ -374,7 +403,7 @@ export class App extends EventEmitter {
   archive() { return archiveList(this.rt); }
   session(id: string) { return oneSession(this.rt, this.readDeps(), id); }
   private readDeps() {
-    return { scheduler: this.scheduler, processes: this.processes, workspaces: this.workspaces, journal: this.journal, sessions: this.sessions, chats: this.chats, knowledgeTune: this.knowledgeTune, voice: this.voice, accounts: this.accounts, secrets: this.secrets, pullRequests: this.pullRequests, schedules: this.schedules, placements: this.placements, guard: this.guard, remote: this.remote };
+    return { scheduler: this.scheduler, processes: this.processes, workspaces: this.workspaces, journal: this.journal, sessions: this.sessions, chats: this.chats, knowledgeTune: this.knowledgeTune, knowledgeCheckup: this.knowledgeCheckup, voice: this.voice, accounts: this.accounts, secrets: this.secrets, pullRequests: this.pullRequests, schedules: this.schedules, placements: this.placements, guard: this.guard, remote: this.remote };
   }
 
   async shutdown(opts: { archiveCodexThreads?: boolean } = {}): Promise<void> {

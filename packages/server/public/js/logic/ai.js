@@ -2,6 +2,7 @@
 // { provider, model, effort }; an empty model or effort means "the agent's own default".
 // Model lists come from the providers themselves, are shared by every picker, and are renewed when a picker opens.
 import { AGENTS } from './agents.js';
+import { keepEffort, midEffort } from './ai-choice.js';
 import { api } from './api.js';
 import { store } from './store.js';
 
@@ -75,34 +76,33 @@ function askModels(provider, request, keep = null) {
 export const findModel = (provider, id) => modelsOf(provider)?.models.find((m) => m.id === id) ?? null;
 
 /** A work's actual model comes first; providers may list the requested alias instead of the resolved id. */
-export const sessionEfforts = (s) => {
+export const sessionModel = (s) => {
   const family = s.provider === 'claude' ? /^claude-(opus|sonnet|haiku)(?:-|$)/.exec(s.model ?? '')?.[1] : null;
-  return (findModel(s.provider, s.model) ?? findModel(s.provider, s.requestedModel) ?? findModel(s.provider, family))?.efforts ?? [];
+  return (findModel(s.provider, s.model) ?? findModel(s.provider, s.requestedModel) ?? findModel(s.provider, family)) ?? null;
 };
+export const sessionEfforts = (s) => sessionModel(s)?.efforts ?? [];
 
 /** An unsent choice is local to this work; opening its screen never changes its saved effort. */
 export const composerChoice = (s) => ({ ...s, effort: store.composerEfforts.get(s.id) ?? s.effort });
 
-/** The middle of what a model offers (medium where there is one). */
-export const midEffort = (m) => {
-  const e = m?.efforts ?? [];
-  return e.includes('medium') ? 'medium' : (m?.defaultEffort ?? e[Math.floor(e.length / 2)] ?? '');
-};
-
 /** A provider's recommended model at a middle effort (or its own default while the list is not known). */
 export function defaultChoice(provider) {
   const list = modelsOf(provider)?.models ?? [];
-  const first = list.find((m) => m.isDefault) ?? list[0];
+  const own = list.find((m) => m.isDefault) ?? list[0];
+  const first = findModel(provider, own?.newer) ?? own;
   return first ? { provider, model: first.id, effort: midEffort(first) } : { provider, model: '', effort: '' };
 }
 
 /** Switch to model `m` of `provider`: the effort is kept when the new model has it, else the middle one. */
-export const withModel = (choice, provider, m) => ({ provider, model: m.id, effort: (m.efforts ?? []).includes(choice.effort) ? choice.effort : midEffort(m) });
+export const withModel = (choice, provider, m) => ({ provider, model: m.id, effort: keepEffort(m, choice.effort) });
 
-/** A remembered choice, checked against what the provider offers now: a model it no longer has gives its default. */
+/** A remembered choice, checked against what the provider offers now: an older model gives its successor, one that is gone the default. */
 export function stillValid(choice, provider) {
   if (!choice || choice.provider !== provider) return defaultChoice(provider);
   const entry = modelsOf(provider);
-  if (choice.model === '' || entry?.status !== 'ready' || entry.models.some((m) => m.id === choice.model)) return choice;
+  if (choice.model === '' || entry?.status !== 'ready') return choice;
+  const had = findModel(provider, choice.model);
+  const newer = findModel(provider, had?.newer);
+  if (had) return newer ? withModel(choice, provider, newer) : choice;
   return defaultChoice(provider);
 }

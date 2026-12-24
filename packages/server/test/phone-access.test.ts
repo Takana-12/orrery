@@ -2,6 +2,7 @@
 // one that differs from it only in being allowed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readdirSync } from 'node:fs';
 import { connect } from 'node:net';
 import { request } from 'node:http';
 import { HOST, ME, PHONE_IP, phoneWorld } from './phone-world.ts';
@@ -149,7 +150,7 @@ test('nothing of the PC\'s own API is there, and files are the named ones only',
   const cookie = await w.pair();
   for (const [method, path] of [
     ['GET', '/api/state'], ['GET', '/js/main.js'], ['GET', '/index.html'], ['GET', '/shared/store.js'], ['GET', '/%2e%2e/package.json'], ['GET', '/__proto__'], ['GET', '/shared/../../src/app.ts'],
-    ['GET', '/p/settings'], ['POST', '/p/settings'], ['POST', '/p/remote'], ['POST', '/p/projects'], ['POST', '/p/work/x/run'], ['POST', '/p/work/x/archive'], ['GET', '/p/projects/x/env'], ['POST', '/p/open-path'],
+    ['GET', '/p/settings'], ['POST', '/p/settings'], ['POST', '/p/remote'], ['POST', '/p/projects'], ['POST', '/p/work/x/run'], ['POST', '/p/work/x/archive'], ['GET', '/p/projects/x/env'], ['POST', '/p/open-path'], ['GET', '/p/attachments/x'], ['GET', '/js/ui/dom.js'],
   ] as const) {
     const r = await w.call(method, path, method === 'POST' ? {} : undefined, { cookie });
     assert.ok([403, 404].includes(r.status), `${method} ${path} -> ${r.status}`);
@@ -157,5 +158,20 @@ test('nothing of the PC\'s own API is there, and files are the named ones only',
   assert.ok([403, 405].includes((await w.call('PUT', '/p/start', {}, { cookie })).status));
   const page = await w.call('GET', '/');
   assert.match(String(page.headers['content-security-policy']), /default-src 'none'.*frame-ancestors 'none'/);
-  for (const f of ['/phone.js', '/phone.css', '/outbox.js', '/finished.js', '/swipe.js', '/view.js', '/link.js', '/shared/markdown.js', '/shared/text.js', '/manifest.webmanifest', '/icon-180.png']) assert.equal((await w.call('GET', f)).status, 200, f);
+  // Named one by one at the server, so that nothing slips in; and none of the page's own is forgotten there.
+  const own = readdirSync(new URL('../phone/', import.meta.url)).filter((n) => /\.(js|css)$/.test(n)).map((n) => `/${n}`);
+  assert.ok(own.includes('/phone.js') && own.includes('/deck.css'));
+  for (const f of [...own, '/shared/markdown.js', '/shared/text.js', '/shared/icons.js', '/shared/ai-choice.js', '/manifest.webmanifest', '/icon-180.png']) assert.equal((await w.call('GET', f)).status, 200, f);
+}));
+
+test('a file is taken only from a device that was let in, from our page, as a file', () => world(async (w) => {
+  const path = `/p/attachments/${crypto.randomUUID()}?name=a.txt&at=0&total=3`;
+  const raw = { 'content-type': 'application/octet-stream' };
+  assert.equal((await w.call('POST', path, 'abc', raw)).status, 401);
+  const cookie = await w.pair();
+  assert.equal((await w.call('POST', path, 'abc', { cookie })).status, 415, 'as JSON');
+  assert.equal((await w.call('POST', path, 'abc', { ...raw, cookie, origin: 'https://evil.example' })).status, 403);
+  assert.equal((await w.call('POST', path, 'abc', { ...raw, cookie, 'x-orrery-phone': undefined })).status, 403);
+  assert.equal((await w.call('POST', '/p/start', '{"id":"x"}', { ...raw, cookie })).status, 415, 'an instruction as a file');
+  assert.equal((await w.call('POST', path, 'abc', { ...raw, cookie })).status, 200);
 }));

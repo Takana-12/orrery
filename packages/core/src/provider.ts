@@ -32,6 +32,15 @@ export type ProviderSink = Pick<ControlCore, 'sessionUpdate' | 'attentionAcknowl
   processSpawned(owner: { provider: ProviderId; sessionId: string | null }, pid: number): void;
 };
 
+/** Orrery's own tools for the agent: an MCP server it reaches over HTTP on this machine. */
+export interface ToolServer {
+  name: string;
+  url: string;
+  headers: Record<string, string>;
+  /** Tools that only look: Claude Code asks nobody about them. The others follow the agent's own rules for approval. */
+  freely: string[];
+}
+
 export interface StartSessionRequest {
   sessionId: string;
   cwd: string;
@@ -59,6 +68,8 @@ export interface StartSessionRequest {
    * whatever the mode or the saved rules say (guard.ts). Null: none.
    */
   guarded?: () => GuardLevel | null;
+  /** Besides the MCP servers the human has set up. */
+  tools?: ToolServer;
   /** Project environment variables (already decrypted) for the agent's commands. Never logged by adapters. */
   env?: Record<string, string>;
   /**
